@@ -7,6 +7,7 @@ live in a browser, driven by a CLI and an MCP server.**
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
 [![MSRV: Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](./rust-toolchain.toml)
 
+Docs and guides: [waymux.dev](https://waymux.dev/).
 Project home: [gitlab.com/tek.cat/waymux](https://gitlab.com/tek.cat/waymux).
 
 Multiplex Wayland clients (and nested compositors like KWin / Plasma 6) as
