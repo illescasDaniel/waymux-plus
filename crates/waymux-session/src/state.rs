@@ -1014,6 +1014,23 @@ impl State {
         (s.width, s.height, s.scale)
     }
 
+    /// Send a fresh `xdg_toplevel.configure` (current session size) to one
+    /// toplevel. Used when a client asks for its fractional scale after its
+    /// first configure already went out (KWin's nested backend does this):
+    /// KWin applies the preferred scale only on the next configure, so
+    /// without this a `--scale N` session renders a nested KWin at 1x.
+    pub fn reconfigure_toplevel(&self, window_id: u32) {
+        let pair = self.toplevels.lock().unwrap().get(&window_id).cloned();
+        if let Some((xdg_surface, toplevel)) = pair {
+            if xdg_surface.is_alive() && toplevel.is_alive() {
+                let (w, h, _) = self.snapshot();
+                toplevel.configure(w as i32, h as i32, Vec::new());
+                xdg_surface.configure(self.next_serial());
+                self.wake_compositor();
+            }
+        }
+    }
+
     /// Resize the session's virtual output to `width x height` and propagate
     /// the change to inner clients.
     ///
@@ -1602,6 +1619,42 @@ impl State {
                         if vaapi_gate && (!committed_is_dmabuf || !gpu_writes_done) {
                             continue;
                         }
+                        // KWin >= 6.x nested: the toplevel surface only carries a
+                        // 1x1 single-pixel black background; the composited desktop
+                        // is the output-sized dmabuf on the PRIMARY-layer
+                        // subsurface (plus a cursor subsurface). Both commit on
+                        // every frame, so once a desktop-sized dmabuf has been seen,
+                        // never let another surface's commit clobber the
+                        // latest-only slot (the recorder would size-reject it and
+                        // drop the real frame). min-fps padding holds the last one.
+                        static DESKTOP_DMABUF_SEEN: std::sync::atomic::AtomicBool =
+                            std::sync::atomic::AtomicBool::new(false);
+                        if committed_is_dmabuf {
+                            DESKTOP_DMABUF_SEEN.store(true, Ordering::Relaxed);
+                        } else if DESKTOP_DMABUF_SEEN.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        if std::env::var_os("WAYMUX_TEE_TRACE").is_some() {
+                            let bid = surface
+                                .data::<crate::compositor::SurfaceData>()
+                                .and_then(|sd| sd.current_buffer.lock().unwrap().clone())
+                                .map(|b| {
+                                    use std::os::fd::AsRawFd;
+                                    let fd = match b.data::<crate::buffer::BufferKind>() {
+                                        Some(crate::buffer::BufferKind::Dmabuf(d)) => d.fd.as_raw_fd(),
+                                        _ => -1,
+                                    };
+                                    format!("{:?} fd={fd}", b.id())
+                                })
+                                .unwrap_or_default();
+                            tracing::info!(
+                                sid = ?surface.id(),
+                                bid,
+                                acquire_signaled,
+                                t_ms = monotonic_now_ms(),
+                                "TEE-TRACE push"
+                            );
+                        }
                         self.push_focused_buffer_to_recording(surface, slot, *codec);
                     } else {
                         // Real CPU codecs (recording sinks) still get the
@@ -1668,13 +1721,21 @@ impl State {
     /// Live commits take over the instant anything on the desktop changes.
     pub fn prime_recording_first_frame(self: &Arc<Self>) {
         // Snapshot the surface set (don't hold windows_by_id across the tap).
-        let surfaces: Vec<WlSurface> = self
+        let toplevels: Vec<WlSurface> = self
             .windows_by_id
             .lock()
             .unwrap()
             .values()
             .map(|(s, _)| s.clone())
             .collect();
+        // Include each toplevel's subsurfaces: KWin >= 6.x presents the
+        // desktop on a primary-layer subsurface, not on the toplevel itself.
+        let mut surfaces = toplevels.clone();
+        for s in &toplevels {
+            if let Some(sd) = s.data::<crate::compositor::SurfaceData>() {
+                surfaces.extend(sd.children.lock().unwrap().iter().map(|c| c.surface.clone()));
+            }
+        }
         // Prefer KWin's full-desktop output surface (the whole composited
         // desktop presented as one output-sized dmabuf); fall back to the
         // focused toplevel, then to any surface, so single-app and SHM
@@ -1717,7 +1778,10 @@ impl State {
     fn committed_buffer_is_desktop_output(&self, surface: &WlSurface) -> bool {
         use crate::buffer::BufferKind;
         use crate::compositor::SurfaceData;
-        let (out_w, out_h, _scale) = self.snapshot();
+        let (w, h, scale) = self.snapshot();
+        // KWin renders its output at buffer scale: compare against the
+        // buffer size (logical size x scale), not the logical size.
+        let (out_w, out_h) = (w * scale.max(1), h * scale.max(1));
         let Some(sd) = surface.data::<SurfaceData>() else {
             return false;
         };

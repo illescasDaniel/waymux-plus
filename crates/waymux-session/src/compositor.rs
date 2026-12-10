@@ -2476,10 +2476,22 @@ impl Dispatch<WpFractionalScaleManagerV1, ()> for Compositor {
         di: &mut DataInit<'_, Self>,
     ) {
         match request {
-            wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, .. } => {
+            wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, surface } => {
                 let scale_obj = di.init(id, ());
                 let (_, _, scale) = state.state.snapshot();
                 scale_obj.preferred_scale(scale * 120);
+                // The toplevel may already have had its map-time configure
+                // (sent at get_toplevel). Re-configure so clients that only
+                // apply the preferred scale on a configure (nested KWin) pick
+                // it up.
+                if scale != 1 {
+                    let wid = surface
+                        .data::<SurfaceData>()
+                        .and_then(|sd| *sd.xdg_toplevel_id.lock().unwrap());
+                    if let Some(wid) = wid {
+                        state.state.reconfigure_toplevel(wid);
+                    }
+                }
             }
             wp_fractional_scale_manager_v1::Request::Destroy => {}
             _ => {}

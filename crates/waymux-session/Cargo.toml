@@ -53,8 +53,8 @@ waymux-mux-mkv = { path = "../waymux-mux-mkv" }
 # ffmpeg-sys-next 8.1 does NOT bind libavutil/hwcontext_vulkan.h, so the
 # AVVulkanDeviceContext / AVVulkanFramesContext / AVVkFrame fields are
 # poked via a tiny C shim (src/ffv1_vk_shim.c, built by build.rs).
-ffmpeg-next = "8.1"
-ffmpeg-sys-next = "8.1"
+ffmpeg-next = "9.1"
+ffmpeg-sys-next = "9.1"
 
 [build-dependencies]
 cc = "1"

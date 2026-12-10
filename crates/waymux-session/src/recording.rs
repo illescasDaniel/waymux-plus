@@ -784,6 +784,10 @@ fn vulkan_recording_thread(
                 }
                 let Some(ref r) = recorder else { continue };
                 let pts_ms = start.elapsed().as_millis() as i64;
+                if std::env::var_os("WAYMUX_TEE_TRACE").is_some() {
+                    use std::os::fd::AsRawFd;
+                    info!(pts_ms, fd = dma.fd.as_raw_fd(), "TEE-TRACE encode");
+                }
                 let Some(nal) = r.encode_idr_from_dmabuf(&dma, pts_ms * 1000) else {
                     warn!("vulkan recording: encode_idr_from_dmabuf returned None");
                     continue;
@@ -1893,7 +1897,7 @@ fn build_ffmpeg_argv(
     }
 
     // Common output args: VFR for accurate timing, no audio, output path.
-    argv.extend(["-vsync".into(), "vfr".into(), "-an".into(), path.into()]);
+    argv.extend(["-fps_mode".into(), "vfr".into(), "-an".into(), path.into()]);
     argv
 }
 

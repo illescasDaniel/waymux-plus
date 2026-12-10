@@ -7009,7 +7009,29 @@ pub fn vulkan_importable_bgra_modifiers() -> &'static [u64] {
 /// NOTE: distinct from `vulkan_importable_bgra_modifiers()`, which gates the
 /// Vulkan zero-copy import (AMD/Mesa only; LINEAR-only on NVIDIA).
 pub fn importable_bgra_modifiers() -> &'static [u64] {
-    crate::dmabuf::egl_importable_bgra_modifiers()
+    static ADVERTISED: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    ADVERTISED.get_or_init(|| {
+        let egl = crate::dmabuf::egl_importable_bgra_modifiers();
+        // Prefer modifiers the Vulkan zero-copy encoder can ALSO import.
+        // On NVIDIA the EGL set includes block-linear variants (e.g.
+        // 0x300000000e08014) that Vulkan rejects; a nested KWin then
+        // picks one of those and every h264-vulkan frame falls back /
+        // drops (0-frame recordings). Restricting the advertisement to
+        // EGL ∩ Vulkan (when that still holds a tiled modifier) makes the
+        // client allocate an importable layout. Opt out with
+        // WAYMUX_ADVERTISE_ALL_EGL_MODIFIERS=1.
+        if std::env::var_os("WAYMUX_ADVERTISE_ALL_EGL_MODIFIERS").is_some() {
+            return egl.to_vec();
+        }
+        let vk = vulkan_importable_bgra_modifiers();
+        let both: Vec<u64> = egl.iter().copied().filter(|m| vk.contains(m)).collect();
+        if both.iter().any(|m| *m != crate::dmabuf::DRM_FORMAT_MOD_LINEAR) {
+            tracing::info!(set = ?both, "dmabuf: advertising EGL ∩ Vulkan BGRA modifiers");
+            both
+        } else {
+            egl.to_vec()
+        }
+    })
 }
 
 /// True if a modifier can be imported by the Vulkan zero-copy path
