@@ -1,4 +1,31 @@
-# waymux
+# waymux-plus
+
+**A fork of [waymux](https://gitlab.com/tek.cat/waymux) tuned for one setup: CachyOS (Arch) with an NVIDIA GPU.**
+
+We use waymux to let AI agents drive real desktop apps (a nested KDE Plasma 6 desktop at 300 % scale) and record
+them at 3840x2160 60 fps for YouTube videos. This fork only collects the fixes that setup needed; it is **tested
+only on CachyOS with an NVIDIA GPU** (RTX 4070 Laptop, proprietary driver, KWin 6.8, ffmpeg 9). Our goal is to make
+it work there in the best possible way; other distros and GPUs may work, but we don't test them. Upstream remains
+the project home: docs at [waymux.dev](https://waymux.dev/).
+
+### What we changed
+
+| Change | Why |
+|---|---|
+| ffmpeg-next / ffmpeg-sys-next 9.1 | build against ffmpeg 9 (8.1 bindings reference removed codec ids) |
+| `-vsync` -> `-fps_mode` | ffmpeg 9 removed `-vsync`; CPU/NVENC recorders wrote empty files |
+| re-configure the toplevel after `wp_fractional_scale` | nested KWin applies the host scale only on a later configure; it stayed at 1x |
+| desktop-output match uses buffer size (logical x scale) | at scale 3 every desktop frame was rejected |
+| record KWin's primary-layer subsurface, prime from subsurfaces, ignore the 1x1 toplevel buffer | KWin 6.8 draws on a subsurface: recordings had 0 frames |
+| advertise only DRM modifiers both EGL and Vulkan can import (`WAYMUX_ADVERTISE_ALL_EGL_MODIFIERS=1` to opt out) | KWin picked an NVIDIA modifier the Vulkan encoder can't import: 0 frames |
+| `WAYMUX_TEE_TRACE=1` | logs every recorded commit (surface, buffer, fence state) for debugging |
+
+Build (Arch): `C_INCLUDE_PATH=<vulkan-headers>/usr/include cargo build --release` if `vulkan-headers` isn't
+installed system-wide.
+
+---
+
+## Upstream README: waymux
 
 **Headless Wayland sessions you can spawn, screenshot, record, script, and watch
 live in a browser, driven by a CLI and an MCP server.**
