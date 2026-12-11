@@ -569,6 +569,9 @@ pub fn dispatch(
             };
             *guard = Some(handle);
             drop(guard);
+            // Hand the viewer the current frame now: an idle desktop (nested
+            // KWin) may not commit again for a long time, leaving it black.
+            state.prime_recording_first_frame();
 
             let resp = waymux_protocol::ViewerStarted { url };
             SessionCtlResponse::success(req.id, &resp)

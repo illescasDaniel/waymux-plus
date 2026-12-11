@@ -50,9 +50,7 @@ Everything else is upstream waymux, unchanged.
 | **Present barrier** for zero-copy recordings (`WAYMUX_NO_PRESENT_BARRIER=1` turns it off) | half-drawn frames (no panel, no title bars): nested KWin commits right after `glFlush()` without an acquire point, and NVIDIA attaches no implicit dmabuf fences, so the encoder read buffers KWin was still drawing | [`98a20f3`](https://github.com/illescasDaniel/waymux-plus/commit/98a20f3) |
 | **Opus audio**: `waymux new --audio-sink`, `waymux record start --audio` / `--audio-source <src>` | recordings had no sound, and session apps must never play on the host speakers | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21), [`69fc546`](https://github.com/illescasDaniel/waymux-plus/commit/69fc546) |
 | **New codec `av1-vulkan`**: zero-copy 10-bit AV1 via Vulkan Video | native AV1 footage straight from the GPU, much smaller than `h264-vulkan` | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
-
-In progress, not on `main`: a lighter live browser view (WebRTC viewer downscale, view-only) on the
-[`live-view`](https://github.com/illescasDaniel/waymux-plus/tree/live-view) branch.
+| **Lighter live view**: `WAYMUX_VIEWER_DOWNSCALE=k` (integer GPU box-filter downscale inside the viewer's BGRA->NV12 pass), `WAYMUX_VIEWER_VIEW_ONLY=1`, first frame primed at `viewer start` | watch an agent's 4K desktop live in a browser tab without touching the 4K60 recording; an idle nested KWin left the stream black until its next redraw | [`4847427`](https://github.com/illescasDaniel/waymux-plus/commit/4847427) and the commit after it |
 
 ## Quick start
 
@@ -98,6 +96,15 @@ Options added by this fork:
 | `WAYMUX_NO_PRESENT_BARRIER=1` | turns the present barrier off (for A/B tests) |
 | `WAYMUX_ADVERTISE_ALL_EGL_MODIFIERS=1` | advertises every EGL modifier again (upstream behaviour) |
 | `WAYMUX_TEE_TRACE=1` | logs each recorded commit |
+| `WAYMUX_VIEWER_DOWNSCALE=k` | browser viewer at 1/k of the desktop size (3 = 4K -> 720p), downscaled on the GPU; set on `waymux serve` |
+| `WAYMUX_VIEWER_VIEW_ONLY=1` | the browser viewer ignores browser input |
+
+A live view that leaves the recording alone (720p30, what we use with the Claude desktop app's browser pane):
+
+```sh
+WAYMUX_VIEWER_CODEC=h264-vulkan WAYMUX_VIEWER_DOWNSCALE=3 WAYMUX_VIEWER_MAX_FPS=30 WAYMUX_VIEWER_VIEW_ONLY=1 waymux serve
+waymux --json viewer start <session> --bind 127.0.0.1    # prints the URL
+```
 
 The MCP server exposes the new flags too: `waymux_new.audio_sink`, `waymux_record_start.audio` / `audio_source`.
 
@@ -129,6 +136,7 @@ Not reproduced on other hardware.
 | Opus A/V sync, 3-minute flash + beep clip | 93/93 events, offset mean -0.2 ms (sd 5.6 ms), drift 0.3 ms/min, no gaps | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21) |
 | Opus level, looped sample during the Kate demo | -21.4 LUFS, same as the source; audio length = video length | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21) |
 | File size, 4K60 Kate demo | `av1-vulkan` ~12 MB vs `h264-vulkan` ~250 MB | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
+| 4K60 `av1-vulkan` recording with the live viewer open | 59.9-60.0 fps and 0 half-drawn frames with no viewer, 720p30, 1080p30 and 1080p60; the browser pane plays 720p30 smoothly (29.9 fps painted, 0 dropped), 1080p falls behind there | live-view commits (this README row) |
 
 ## Tests
 
