@@ -848,9 +848,9 @@ async fn dispatch(args: Args) -> Result<()> {
             extra.push("--socket".into());
             extra.push(sock.clone().into_os_string());
         }
-        // On success this never returns (the process image is replaced).
-        waymux_cli::daemon::exec_daemon(&extra)?;
-        unreachable!("exec_daemon returns Ok only by diverging");
+        // On success this never returns (the process image is replaced), so
+        // the Ok value is `Infallible` and the empty match proves it.
+        match waymux_cli::daemon::exec_daemon(&extra)? {}
     }
 
     if args.remote {
