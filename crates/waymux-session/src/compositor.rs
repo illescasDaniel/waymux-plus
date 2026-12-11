@@ -177,6 +177,13 @@ pub struct SurfaceData {
     pub shortcuts_inhibited: Mutex<bool>,
     /// Pending presentation feedback objects awaiting a frame.
     pub pending_feedbacks: Mutex<Vec<WpPresentationFeedback>>,
+    /// Parent surface while this surface has the wl_subsurface role.
+    /// Used to find the surface whose commit applies this one's state
+    /// (see `State::present_barrier`).
+    pub parent: Mutex<Option<WlSurface>>,
+    /// wl_subsurface mode: `true` (the protocol default) = synchronized,
+    /// the committed state only takes effect when the parent commits.
+    pub subsurface_sync: std::sync::atomic::AtomicBool,
     /// True if this surface was assigned a zwlr_layer_surface_v1 role.
     pub is_layer_surface: Mutex<bool>,
     /// The window_id registered in State for this layer surface, if any.
@@ -235,6 +242,8 @@ impl Default for SurfaceData {
             viewport: Mutex::new(ViewportData::default()),
             shortcuts_inhibited: Mutex::new(false),
             pending_feedbacks: Mutex::new(Vec::new()),
+            parent: Mutex::new(None),
+            subsurface_sync: std::sync::atomic::AtomicBool::new(true),
             is_layer_surface: Mutex::new(false),
             layer_window_id: Mutex::new(None),
             surface_frame_cbs: Mutex::new(Vec::new()),
@@ -423,8 +432,13 @@ pub fn run(socket_path: &Path, state: Arc<State>) -> Result<()> {
             // the dispatch handler) is mandatory — see State field doc.
             comp.state.drain_frame_callbacks();
             comp.state.drain_presentation_feedbacks();
+            // Present barrier: `frame.done` + `presented` for the frame a
+            // pending recording tee belongs to are now queued; queue the
+            // ping right behind them (same flush below).
+            comp.state.present_barrier_arm();
             last_drain_cb_ms = now_ms_idle;
         }
+        comp.state.present_barrier_tick();
 
         // Poke all registered client surfaces via preferred_buffer_scale at
         // most once per 16 ms. Without this rate limit, at 180+ fps the loop
@@ -787,14 +801,16 @@ impl Dispatch<WlDataOffer, Arc<ClipboardContent>> for Compositor {
 
 impl GlobalDispatch<XdgWmBase, ()> for Compositor {
     fn bind(
-        _s: &mut Self,
+        s: &mut Self,
         _dh: &DisplayHandle,
         _c: &Client,
         r: New<XdgWmBase>,
         _d: &(),
         di: &mut DataInit<'_, Self>,
     ) {
-        di.init(r, ());
+        let wm = di.init(r, ());
+        // Kept so the recording tee can ping this client (present barrier).
+        s.state.register_wm_base(wm);
     }
 }
 
@@ -854,6 +870,12 @@ impl Dispatch<WlSurface, SurfaceData> for Compositor {
                     .as_ref()
                     .map(|s| s.take_pending());
                 let mut acquire_signaled = true;
+                // Did the client give us an explicit-sync acquire point for
+                // this commit? If not (nested KWin never does: its wayland
+                // backend only glFlush()es), nothing tells us when its GPU
+                // writes into the buffer are finished; the recording tee
+                // then goes through the present barrier instead.
+                let explicit_acquire = matches!(pending_sync.as_ref(), Some((Some(_), _)));
                 if let Some((Some(p), _)) = pending_sync.as_ref() {
                     // Live-UX deadline: 50 ms. When recording is active
                     // we extend the deadline because the alternative is
@@ -984,9 +1006,14 @@ impl Dispatch<WlSurface, SurfaceData> for Compositor {
                         );
                     }
                 }
-                state
-                    .state
-                    .maybe_tap_for_recording(surface_resource, acquire_signaled);
+                state.state.maybe_tap_for_recording(
+                    surface_resource,
+                    acquire_signaled,
+                    explicit_acquire,
+                );
+                // A tee waiting on the present barrier is armed once the
+                // surface that applies its state has committed.
+                state.state.present_barrier_note_commit(surface_resource);
                 // Now safe to fire the deferred wl_buffer.release for cur:
                 // the recording tap has already done its mmap+memcpy
                 // against the just-attached buffer.
@@ -1144,6 +1171,11 @@ impl Dispatch<WlSubcompositor, ()> for Compositor {
                     y: 0,
                 });
             }
+            if let Some(sd) = surface.data::<SurfaceData>() {
+                *sd.parent.lock().unwrap() = Some(parent.clone());
+                sd.subsurface_sync
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             di.init(id, SubsurfaceData { surface, parent });
         }
     }
@@ -1180,6 +1212,21 @@ impl Dispatch<WlSubsurface, SubsurfaceData> for Compositor {
                         .lock()
                         .unwrap()
                         .retain(|c| c.surface.id() != child_id);
+                }
+                if let Some(sd) = data.surface.data::<SurfaceData>() {
+                    *sd.parent.lock().unwrap() = None;
+                }
+            }
+            wl_subsurface::Request::SetSync => {
+                if let Some(sd) = data.surface.data::<SurfaceData>() {
+                    sd.subsurface_sync
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            wl_subsurface::Request::SetDesync => {
+                if let Some(sd) = data.surface.data::<SurfaceData>() {
+                    sd.subsurface_sync
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             wl_subsurface::Request::PlaceAbove { sibling } => {
@@ -1223,9 +1270,10 @@ impl Dispatch<WlSubsurface, SubsurfaceData> for Compositor {
                     }
                 }
             }
-            // SetSync / SetDesync: we apply children state immediately on
-            // commit, which is compatible with sync mode on parent commits
-            // and desync at all other times.
+            // SetSync / SetDesync (tracked above for the present barrier):
+            // we apply children state immediately on commit, which is
+            // compatible with sync mode on parent commits and desync at all
+            // other times.
             _ => {}
         }
     }
@@ -1240,6 +1288,9 @@ impl Dispatch<WlSubsurface, SubsurfaceData> for Compositor {
                 .lock()
                 .unwrap()
                 .retain(|c| c.surface.id() != child_id);
+        }
+        if let Some(sd) = data.surface.data::<SurfaceData>() {
+            *sd.parent.lock().unwrap() = None;
         }
     }
 }
@@ -1484,8 +1535,8 @@ impl Dispatch<WlOutput, ()> for Compositor {
 
 impl Dispatch<XdgWmBase, ()> for Compositor {
     fn request(
-        _s: &mut Self,
-        _c: &Client,
+        s: &mut Self,
+        c: &Client,
         resource: &XdgWmBase,
         request: xdg_wm_base::Request,
         _d: &(),
@@ -1499,7 +1550,11 @@ impl Dispatch<XdgWmBase, ()> for Compositor {
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
                 di.init(id, XdgSurfaceData { surface });
             }
-            xdg_wm_base::Request::Pong { .. } => {}
+            xdg_wm_base::Request::Pong { serial } => {
+                // The client has handled every event we sent before the
+                // ping, including `presented` for its last frame.
+                s.state.present_barrier_pong(c.id(), serial);
+            }
             xdg_wm_base::Request::Destroy => {}
             _ => {
                 warn!("unhandled xdg_wm_base request on {:?}", resource);

@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 
 use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
 use wayland_protocols::wp::relative_pointer::zv1::server::zwp_relative_pointer_v1::ZwpRelativePointerV1;
-use wayland_protocols::xdg::shell::server::{xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel};
+use wayland_protocols::xdg::shell::server::{
+    xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel, xdg_wm_base::XdgWmBase,
+};
 use wayland_protocols_plasma::plasma_window_management::server::{
     org_kde_plasma_window::OrgKdePlasmaWindow,
     org_kde_plasma_window_management::OrgKdePlasmaWindowManagement,
@@ -57,9 +59,80 @@ pub struct BufferHoldState {
     pub release_requested: bool,
 }
 
+/// How long a recording tee waits for the client's pong before it is
+/// forwarded anyway (and the client is treated as not answering pings).
+const PRESENT_BARRIER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+/// While a client is not answering, probe it this often so the barrier
+/// comes back by itself.
+const PRESENT_BARRIER_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A zero-copy recording tee parked until the client proves it has handled
+/// `presented` for the frame. See `State::present_barrier`.
+struct PendingTee {
+    /// One per commit (`State::tap_seq`), so the fan-out to several
+    /// encoders for the same commit lands in the same entry.
+    tap_seq: u64,
+    tasks: Vec<(
+        Arc<crate::recording::LatestTaskSlot>,
+        crate::recording::RecordingTask,
+    )>,
+    client: Option<ClientId>,
+    /// The surface whose commit applies the tee'd surface's state: itself,
+    /// or the nearest ancestor that is not a synchronized subsurface.
+    root: WlSurface,
+    root_committed: bool,
+    armed_serial: Option<u32>,
+    since: std::time::Instant,
+}
+
+impl PendingTee {
+    fn forward(self) {
+        for (slot, task) in self.tasks {
+            slot.put(task);
+        }
+    }
+}
+
+#[derive(Default)]
+struct PresentBarrier {
+    pending: Option<PendingTee>,
+    wm_bases: Vec<XdgWmBase>,
+    next_serial: u32,
+    /// A barrier ping timed out: tees are forwarded directly until the
+    /// client answers a ping again.
+    unresponsive: bool,
+    last_probe: Option<std::time::Instant>,
+}
+
 pub struct State {
     pub name: String,
     inner: Mutex<Inner>,
+    /// Present barrier for zero-copy recording tees of buffers that came
+    /// WITHOUT an explicit-sync acquire point.
+    ///
+    /// Such a client (nested KWin: its wayland backend calls `glFlush()` and
+    /// commits, with no fence for the host) relies on implicit dmabuf
+    /// fences, which the NVIDIA driver does not provide. So at commit time
+    /// the client's GPU may still be drawing into the buffer, and a GPU read
+    /// done right away records a half-drawn frame (KWin paints back to
+    /// front: wallpaper and window contents are there, decorations and the
+    /// panel are not yet).
+    ///
+    /// What we can observe instead: KWin finishes a frame's GPU work before
+    /// it finishes handling `wp_presentation_feedback.presented` for it
+    /// (`OutputFrame::presented()` reads the frame's GL timer query with
+    /// `GL_QUERY_RESULT`, which blocks until the frame's last draw call has
+    /// run). Wayland events are handled in order, so we send
+    /// `xdg_wm_base.ping` right behind `frame.done` + `presented` and only
+    /// hand the buffer to the encoders when the matching `pong` arrives. The
+    /// buffer stays pinned (`InnerBufferHold`) the whole time.
+    ///
+    /// Clients with explicit sync never come here. A client that doesn't
+    /// answer within `PRESENT_BARRIER_TIMEOUT` gets the old direct tee until
+    /// it answers a ping again. `WAYMUX_NO_PRESENT_BARRIER=1` turns it off.
+    present_barrier: Mutex<PresentBarrier>,
+    /// Counts recording-tap calls (one per commit); see `PendingTee::tap_seq`.
+    tap_seq: AtomicU64,
     events: Option<EventSink>,
     last_damage_ns: AtomicU64,
     /// window_id → (surface, owning client).
@@ -280,6 +353,8 @@ impl State {
             wake_fd,
             outer_wake_fd: Mutex::new(None),
             last_activity_ms: AtomicU64::new(monotonic_now_ms()),
+            present_barrier: Mutex::new(PresentBarrier::default()),
+            tap_seq: AtomicU64::new(0),
             pending_frame_callbacks: Mutex::new(Vec::new()),
             keymap_override: Mutex::new(None),
             share_clipboard,
@@ -403,6 +478,204 @@ impl State {
             if surface.is_alive() && surface.version() >= 6 {
                 surface.preferred_buffer_scale(1);
             }
+        }
+    }
+
+    // ── present barrier (see the `present_barrier` field) ───────────────
+
+    /// Remember a client's `xdg_wm_base` so it can be pinged.
+    pub fn register_wm_base(&self, wm: XdgWmBase) {
+        let mut b = self.present_barrier.lock().unwrap();
+        b.wm_bases.retain(|w| w.is_alive());
+        b.wm_bases.push(wm);
+    }
+
+    /// Should the tee of `surface`'s just-committed buffer wait for the
+    /// present barrier? Only when the client can be pinged and answers.
+    fn present_barrier_usable(&self, surface: &WlSurface) -> bool {
+        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *DISABLED.get_or_init(|| std::env::var_os("WAYMUX_NO_PRESENT_BARRIER").is_some()) {
+            return false;
+        }
+        let Some(client) = surface.client().map(|c| c.id()) else {
+            return false;
+        };
+        let b = self.present_barrier.lock().unwrap();
+        !b.unresponsive
+            && b.wm_bases
+                .iter()
+                .any(|w| w.is_alive() && w.client().map(|c| c.id()).as_ref() == Some(&client))
+    }
+
+    /// Park a zero-copy tee until the client's pong. A tee still parked from
+    /// an older commit is dropped (latest-only, like the encoder slot), which
+    /// releases its buffer.
+    fn present_barrier_submit(
+        &self,
+        tap_seq: u64,
+        surface: &WlSurface,
+        slot: &Arc<crate::recording::LatestTaskSlot>,
+        task: crate::recording::RecordingTask,
+    ) {
+        use crate::compositor::SurfaceData;
+        let replaced = {
+            let mut b = self.present_barrier.lock().unwrap();
+            if let Some(p) = b.pending.as_mut() {
+                if p.tap_seq == tap_seq {
+                    p.tasks.push((slot.clone(), task));
+                    return;
+                }
+            }
+            // Walk up to the surface whose commit applies this state.
+            let mut root = surface.clone();
+            for _ in 0..16 {
+                let Some(sd) = root.data::<SurfaceData>() else {
+                    break;
+                };
+                if !sd.subsurface_sync.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some(parent) = sd.parent.lock().unwrap().clone() else {
+                    break;
+                };
+                root = parent;
+            }
+            b.pending.replace(PendingTee {
+                tap_seq,
+                tasks: vec![(slot.clone(), task)],
+                client: surface.client().map(|c| c.id()),
+                root,
+                root_committed: false,
+                armed_serial: None,
+                since: std::time::Instant::now(),
+            })
+        };
+        // Dropped outside the lock: releases the superseded buffer.
+        drop(replaced);
+    }
+
+    /// Commit handler hook: `surface` committed.
+    pub fn present_barrier_note_commit(&self, surface: &WlSurface) {
+        let mut b = self.present_barrier.lock().unwrap();
+        if let Some(p) = b.pending.as_mut() {
+            if p.root == *surface {
+                p.root_committed = true;
+            }
+        }
+    }
+
+    /// Compositor loop hook, right after `frame.done` / `presented` were
+    /// queued: send the ping for a parked tee whose frame is fully committed.
+    pub fn present_barrier_arm(&self) {
+        let forward = {
+            let mut guard = self.present_barrier.lock().unwrap();
+            let b = &mut *guard;
+            b.wm_bases.retain(|w| w.is_alive());
+            if b.unresponsive {
+                // Keep probing so the barrier comes back when the client
+                // answers again.
+                let due = b
+                    .last_probe
+                    .map(|t| t.elapsed() >= PRESENT_BARRIER_PROBE_INTERVAL)
+                    .unwrap_or(true);
+                if due {
+                    b.last_probe = Some(std::time::Instant::now());
+                    for w in &b.wm_bases {
+                        b.next_serial = b.next_serial.wrapping_add(1);
+                        w.ping(b.next_serial);
+                    }
+                }
+            }
+            let ready = matches!(
+                b.pending.as_ref(),
+                Some(p) if p.root_committed && p.armed_serial.is_none()
+            );
+            if !ready {
+                None
+            } else {
+                let client = b.pending.as_ref().and_then(|p| p.client.clone());
+                let wm = b
+                    .wm_bases
+                    .iter()
+                    .find(|w| w.client().map(|c| c.id()) == client)
+                    .cloned();
+                match wm {
+                    Some(w) => {
+                        b.next_serial = b.next_serial.wrapping_add(1);
+                        let serial = b.next_serial;
+                        w.ping(serial);
+                        if let Some(p) = b.pending.as_mut() {
+                            p.armed_serial = Some(serial);
+                        }
+                        None
+                    }
+                    // The client's xdg_wm_base went away: nothing to wait for.
+                    None => b.pending.take(),
+                }
+            }
+        };
+        if let Some(p) = forward {
+            p.forward();
+        }
+    }
+
+    /// `xdg_wm_base.pong` from `client`: everything we sent before the ping
+    /// with `serial` has been handled.
+    pub fn present_barrier_pong(&self, client: ClientId, serial: u32) {
+        let forward = {
+            let mut b = self.present_barrier.lock().unwrap();
+            if b.unresponsive {
+                tracing::info!("present barrier: client answers pings again");
+                b.unresponsive = false;
+            }
+            let hit = matches!(
+                b.pending.as_ref(),
+                Some(p) if p.client.as_ref() == Some(&client)
+                    && p.armed_serial.is_some_and(|s| serial.wrapping_sub(s) < 0x8000_0000)
+            );
+            if hit {
+                b.pending.take()
+            } else {
+                None
+            }
+        };
+        if let Some(p) = forward {
+            if std::env::var_os("WAYMUX_TEE_TRACE").is_some() {
+                tracing::info!(
+                    serial,
+                    waited_us = p.since.elapsed().as_micros() as u64,
+                    "TEE-TRACE barrier pong, forwarding"
+                );
+            }
+            p.forward();
+        }
+    }
+
+    /// Compositor loop hook (every iteration): don't park a tee forever.
+    pub fn present_barrier_tick(&self) {
+        let forward = {
+            let mut b = self.present_barrier.lock().unwrap();
+            let expired = matches!(
+                b.pending.as_ref(),
+                Some(p) if p.since.elapsed() >= PRESENT_BARRIER_TIMEOUT
+            );
+            if expired {
+                b.unresponsive = true;
+                b.last_probe = None;
+                b.pending.take()
+            } else {
+                None
+            }
+        };
+        if let Some(p) = forward {
+            tracing::warn!(
+                armed = p.armed_serial.is_some(),
+                root_committed = p.root_committed,
+                timeout_ms = PRESENT_BARRIER_TIMEOUT.as_millis() as u64,
+                "present barrier: no pong in time; recording this frame unsynchronized \
+                 and bypassing the barrier until the client answers a ping"
+            );
+            p.forward();
         }
     }
 
@@ -1295,7 +1568,16 @@ impl State {
     /// the whole desktop, but the parameter exists to support
     /// `FocusedWindow` filtering without a second focused-window
     /// lookup.
-    pub fn maybe_tap_for_recording(self: &Arc<Self>, surface: &WlSurface, acquire_signaled: bool) {
+    ///
+    /// `explicit_acquire`: the commit carried an explicit-sync acquire point
+    /// (already waited on by the caller). Without one, zero-copy tees wait
+    /// for the present barrier (see the `present_barrier` field).
+    pub fn maybe_tap_for_recording(
+        self: &Arc<Self>,
+        surface: &WlSurface,
+        acquire_signaled: bool,
+        explicit_acquire: bool,
+    ) {
         // Snapshot per-encoder (mode, slot, codec) tuples so we can drop the
         // recording mutex before doing any I/O. Both encoders share the same
         // capture `mode` today (set at record start), but each owns its slot
@@ -1380,6 +1662,11 @@ impl State {
                     | waymux_protocol::RecordingCodec::HevcVulkanLossless,
             )
         });
+        // One id per commit when its zero-copy tees must wait for the
+        // present barrier; None = tee directly (explicit sync, or a client
+        // that can't be pinged).
+        let barrier = (!explicit_acquire && self.present_barrier_usable(surface))
+            .then(|| self.tap_seq.fetch_add(1, Ordering::Relaxed));
         match mode {
             crate::recording::CaptureMode::FocusedWindow => {
                 if !self.surface_in_focused_tree(surface) {
@@ -1424,7 +1711,7 @@ impl State {
                 // Arc-clone the dmabuf and pin via InnerBufferHold —
                 // no extra work for the secondary.
                 for (slot, codec) in &encoders {
-                    self.push_focused_buffer_to_recording(surface, slot, *codec);
+                    self.push_focused_buffer_to_recording(surface, slot, *codec, barrier);
                 }
             }
             crate::recording::CaptureMode::WholeDesktop => {
@@ -1641,7 +1928,9 @@ impl State {
                                 .map(|b| {
                                     use std::os::fd::AsRawFd;
                                     let fd = match b.data::<crate::buffer::BufferKind>() {
-                                        Some(crate::buffer::BufferKind::Dmabuf(d)) => d.fd.as_raw_fd(),
+                                        Some(crate::buffer::BufferKind::Dmabuf(d)) => {
+                                            d.fd.as_raw_fd()
+                                        }
                                         _ => -1,
                                     };
                                     format!("{:?} fd={fd}", b.id())
@@ -1651,11 +1940,13 @@ impl State {
                                 sid = ?surface.id(),
                                 bid,
                                 acquire_signaled,
+                                explicit_acquire,
+                                barrier = barrier.is_some(),
                                 t_ms = monotonic_now_ms(),
                                 "TEE-TRACE push"
                             );
                         }
-                        self.push_focused_buffer_to_recording(surface, slot, *codec);
+                        self.push_focused_buffer_to_recording(surface, slot, *codec, barrier);
                     } else {
                         // Real CPU codecs (recording sinks) still get the
                         // rate-limited capture_desktop() -> Pixels path.
@@ -1733,7 +2024,13 @@ impl State {
         let mut surfaces = toplevels.clone();
         for s in &toplevels {
             if let Some(sd) = s.data::<crate::compositor::SurfaceData>() {
-                surfaces.extend(sd.children.lock().unwrap().iter().map(|c| c.surface.clone()));
+                surfaces.extend(
+                    sd.children
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|c| c.surface.clone()),
+                );
             }
         }
         // Prefer KWin's full-desktop output surface (the whole composited
@@ -1754,7 +2051,9 @@ impl State {
         // desktop is presenting a `wp_single_pixel_buffer`. `acquire_signaled`
         // is true: `seed`'s buffer is already presented, so its producer fence
         // is long settled. A no-op when nothing is recording.
-        self.maybe_tap_for_recording(seed, true);
+        // `explicit_acquire` true as well: no barrier, there is no new frame
+        // whose `presented` the client could answer.
+        self.maybe_tap_for_recording(seed, true, true);
     }
 
     /// True iff the surface's committed buffer is an ARGB/XRGB dmabuf whose
@@ -1809,8 +2108,9 @@ impl State {
     fn push_focused_buffer_to_recording(
         self: &Arc<Self>,
         surface: &WlSurface,
-        slot: &crate::recording::LatestTaskSlot,
+        slot: &Arc<crate::recording::LatestTaskSlot>,
         codec: waymux_protocol::RecordingCodec,
+        barrier: Option<u64>,
     ) {
         use crate::buffer::BufferKind;
         use crate::compositor::SurfaceData;
@@ -1898,10 +2198,18 @@ impl State {
                         );
                     }
                     let _hold = crate::recording::InnerBufferHold::new(buf.clone(), self.clone());
-                    slot.put(crate::recording::RecordingTask::Dmabuf {
+                    let task = crate::recording::RecordingTask::Dmabuf {
                         dma: d.clone(),
                         _holds: vec![_hold],
-                    });
+                    };
+                    // No explicit-sync acquire point came with this commit:
+                    // the client's GPU may still be drawing into the buffer.
+                    // Park the tee (buffer pinned by the hold) until the
+                    // client has handled `presented` for this frame.
+                    match barrier {
+                        Some(tap_seq) => self.present_barrier_submit(tap_seq, surface, slot, task),
+                        None => slot.put(task),
+                    }
                     return;
                 }
                 if d.modifier != DRM_FORMAT_MOD_LINEAR {

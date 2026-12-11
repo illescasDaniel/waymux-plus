@@ -19,6 +19,7 @@ the project home: docs at [waymux.dev](https://waymux.dev/).
 | record KWin's primary-layer subsurface, prime from subsurfaces, ignore the 1x1 toplevel buffer | KWin 6.8 draws on a subsurface: recordings had 0 frames |
 | advertise only DRM modifiers both EGL and Vulkan can import (`WAYMUX_ADVERTISE_ALL_EGL_MODIFIERS=1` to opt out) | KWin picked an NVIDIA modifier the Vulkan encoder can't import: 0 frames |
 | `WAYMUX_TEE_TRACE=1` | logs every recorded commit (surface, buffer, fence state) for debugging |
+| present barrier: a zero-copy tee of a commit without an explicit-sync acquire point is handed to the encoder only after the client answers an `xdg_wm_base.ping` sent right behind `frame.done` + `presented` (`WAYMUX_NO_PRESENT_BARRIER=1` to opt out) | nested KWin only `glFlush()`es before it commits and NVIDIA has no implicit dmabuf fences, so the encoder read buffers KWin was still drawing: frames without panel and title bars. KWin finishes the frame's GPU work while handling `presented` (blocking GL timer query), so the pong proves the buffer is complete |
 
 Build (Arch): `C_INCLUDE_PATH=<vulkan-headers>/usr/include cargo build --release` if `vulkan-headers` isn't
 installed system-wide.
