@@ -343,6 +343,11 @@ const H265_ENCODE_EXTENSION_NAMES: &[&str] = &[
     "VK_KHR_video_maintenance2",
 ];
 
+/// Optional AV1 encode extensions for the `av1_vulkan` recorder (`av1_vk_record.rs`). Enabled when
+/// present; libav only sees the device's AV1 encode support if the extension is enabled here.
+const AV1_ENCODE_EXTENSION_NAMES: &[&str] =
+    &["VK_KHR_video_encode_av1", "VK_KHR_video_maintenance1"];
+
 /// Owned Vulkan device + extension function loaders. Holds everything
 /// needed to import a dmabuf, dispatch a compute pipeline, and submit
 /// to the video encode queue.
@@ -555,6 +560,12 @@ impl VkDeviceCtx {
                  HEVC RangeExt lossless path disabled"
             );
         }
+        for name in AV1_ENCODE_EXTENSION_NAMES {
+            let c = std::ffi::CString::new(*name).unwrap();
+            if dev_exts.iter().any(|e| e == name) && !device_ext_owned.contains(&c) {
+                device_ext_owned.push(c);
+            }
+        }
         let device_ext_ptrs: Vec<*const i8> = device_ext_owned.iter().map(|c| c.as_ptr()).collect();
 
         // Queue create infos. Try a single-queue-per-family layout.
@@ -753,6 +764,14 @@ impl VkDeviceCtx {
                 if dev_exts.iter().any(|e| e == s) {
                     out.push(leaked_cstr(s));
                 }
+            }
+        }
+        for s in AV1_ENCODE_EXTENSION_NAMES {
+            let dup = out
+                .iter()
+                .any(|p| unsafe { std::ffi::CStr::from_ptr(*p) }.to_bytes() == s.as_bytes());
+            if !dup && dev_exts.iter().any(|e| e == s) {
+                out.push(leaked_cstr(s));
             }
         }
         out

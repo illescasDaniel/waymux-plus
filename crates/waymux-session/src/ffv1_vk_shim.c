@@ -100,7 +100,11 @@ int waymux_avvk_set_device(
         vk->qf[n].flags = (VkQueueFlagBits)VK_QUEUE_VIDEO_ENCODE_BIT_KHR;
         vk->qf[n].video_caps = (VkVideoCodecOperationFlagBitsKHR)(
             VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR |
-            VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR);
+            VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR
+#ifdef VK_KHR_video_encode_av1
+            | VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR /* av1_vk_record.rs */
+#endif
+            );
         n++;
     }
     vk->nb_qf = n;

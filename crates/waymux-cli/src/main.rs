@@ -494,6 +494,10 @@ enum CodecArg {
     /// 60 fps QP=0, 2.5× real-time. Pixels never leave GPU memory
     /// between the compute shader and the encoder.
     HevcVulkanLossless,
+    /// AV1 via Vulkan Video encode (ffmpeg `av1_vulkan`): GPU zero-copy, 10-bit 4:2:0,
+    /// constant QP (`WAYMUX_AV1_QP`, default 24). Needs ffmpeg 8+ and an AV1-encode GPU
+    /// (NVIDIA RTX 40+, AMD RX 7000+, Intel Arc). Pair with `--mode whole-desktop --min-fps 60`.
+    Av1Vulkan,
 }
 
 impl From<CodecArg> for RecordingCodec {
@@ -507,6 +511,7 @@ impl From<CodecArg> for RecordingCodec {
             CodecArg::Ffv1Vulkan => RecordingCodec::Ffv1Vulkan,
             CodecArg::H264VulkanLossless => RecordingCodec::H264VulkanLossless,
             CodecArg::HevcVulkanLossless => RecordingCodec::HevcVulkanLossless,
+            CodecArg::Av1Vulkan => RecordingCodec::Av1Vulkan,
         }
     }
 }

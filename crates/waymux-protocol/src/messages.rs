@@ -529,6 +529,12 @@ pub enum RecordingCodec {
     /// directly. NVIDIA GPU with NVENC required; degrades to `H264Nvenc`
     /// (ffmpeg) if `libcuda.so.1` or `libnvidia-encode.so.1` are absent.
     CudaNvenc,
+    /// AV1 via Vulkan Video encode (ffmpeg `av1_vulkan`, in process). Zero-copy from the
+    /// client dmabuf: BGRA -> 10-bit (or 8-bit) 4:2:0 on a compute shader, constant-QP
+    /// AV1 Main into MKV. Needs ffmpeg 8+ and an AV1-encode GPU (NVIDIA Ada+, AMD RDNA3+,
+    /// Intel Arc). Tuning: `WAYMUX_AV1_QP` (qindex, default 24, max 25), `WAYMUX_AV1_BITS` (10|8),
+    /// `WAYMUX_AV1_GOP` (default 120), read by the session process.
+    Av1Vulkan,
 }
 
 /// What the recording captures.
@@ -1825,6 +1831,7 @@ mod tests {
             (RecordingCodec::Ffv1Vulkan, "ffv1-vulkan"),
             (RecordingCodec::H264VulkanLossless, "h264-vulkan-lossless"),
             (RecordingCodec::HevcVulkanLossless, "hevc-vulkan-lossless"),
+            (RecordingCodec::Av1Vulkan, "av1-vulkan"),
         ] {
             let bytes = rmp_serde::to_vec_named(&variant).unwrap();
             let s: String = rmp_serde::from_slice(&bytes).unwrap();

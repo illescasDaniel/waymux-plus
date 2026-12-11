@@ -14,6 +14,7 @@ mod attach_proto;
 mod attach_server;
 mod audio;
 mod audio_rec;
+mod av1_vk_record;
 mod buffer;
 mod composite;
 mod compositor;

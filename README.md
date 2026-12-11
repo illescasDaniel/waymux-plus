@@ -21,6 +21,7 @@ the project home: docs at [waymux.dev](https://waymux.dev/).
 | `WAYMUX_TEE_TRACE=1` | logs every recorded commit (surface, buffer, fence state) for debugging |
 | present barrier: a zero-copy tee of a commit without an explicit-sync acquire point is handed to the encoder only after the client answers an `xdg_wm_base.ping` sent right behind `frame.done` + `presented` (`WAYMUX_NO_PRESENT_BARRIER=1` to opt out) | nested KWin only `glFlush()`es before it commits and NVIDIA has no implicit dmabuf fences, so the encoder read buffers KWin was still drawing: frames without panel and title bars. KWin finishes the frame's GPU work while handling `presented` (blocking GL timer query), so the pong proves the buffer is complete |
 | Opus audio: `waymux new --audio-sink` (per-session PipeWire null sink, apps get `PULSE_SINK`/`PIPEWIRE_NODE`) + `waymux record start --audio` (48 kHz stereo Opus muxed into the same MKV on the video clock; `--audio-source <src>` for any source) | recordings had no sound, and session apps must never play on the host speakers |
+| new codec `av1-vulkan` (`av1_vk_record.rs`): dmabuf -> Vulkan compute BGRA->P010 -> ffmpeg `av1_vulkan`, 10-bit, constant QP (`WAYMUX_AV1_QP`, default 24, max 25; `WAYMUX_AV1_BITS`, `WAYMUX_AV1_GOP`) | native AV1 source footage on the GPU: 4K60 Kate demo is ~12 MB vs ~250 MB for `h264-vulkan`. NVIDIA writes undecodable AV1 above qp 25, hence the cap |
 
 Build (Arch): `C_INCLUDE_PATH=<vulkan-headers>/usr/include cargo build --release` if `vulkan-headers` isn't
 installed system-wide.

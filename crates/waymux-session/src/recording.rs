@@ -316,6 +316,7 @@ pub fn probe_codec(codec: waymux_protocol::RecordingCodec) -> Result<(), String>
         RecordingCodec::H264Vulkan
             | RecordingCodec::H264VulkanLossless
             | RecordingCodec::HevcVulkanLossless
+            | RecordingCodec::Av1Vulkan
     ) {
         return Ok(());
     }
@@ -361,6 +362,7 @@ fn encoder_name(codec: waymux_protocol::RecordingCodec) -> &'static str {
         RecordingCodec::Ffv1Vulkan => "ffv1-vulkan",
         RecordingCodec::H264VulkanLossless => "h264-vulkan-lossless",
         RecordingCodec::HevcVulkanLossless => "hevc-vulkan-lossless",
+        RecordingCodec::Av1Vulkan => "av1-vulkan",
         // CudaNvenc uses the direct CUDA driver API, not an ffmpeg subprocess;
         // return the same label as H264Nvenc for any internal codec-name uses.
         RecordingCodec::CudaNvenc => "h264_nvenc",
@@ -493,6 +495,9 @@ pub fn spawn_recording_thread(
                 }
                 waymux_protocol::RecordingCodec::HevcVulkanLossless => {
                     hevc_vulkan_recording_thread(slot, stop, path, min_fps);
+                }
+                waymux_protocol::RecordingCodec::Av1Vulkan => {
+                    crate::av1_vk_record::av1_vulkan_recording_thread(slot, stop, path, min_fps);
                 }
                 _ => {
                     recording_thread(slot, stop, path, codec_for_thread, min_fps);
@@ -1886,6 +1891,9 @@ fn build_ffmpeg_argv(
         }
         RecordingCodec::HevcVulkanLossless => {
             unreachable!("HevcVulkanLossless does not use ffmpeg argv");
+        }
+        RecordingCodec::Av1Vulkan => {
+            unreachable!("Av1Vulkan does not use ffmpeg argv");
         }
         RecordingCodec::CudaNvenc => {
             // CudaNvenc drives the NVENC hardware via the CUDA driver API

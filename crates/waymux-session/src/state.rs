@@ -1839,6 +1839,7 @@ impl State {
                             | waymux_protocol::RecordingCodec::Ffv1Vulkan
                             | waymux_protocol::RecordingCodec::H264VulkanLossless
                             | waymux_protocol::RecordingCodec::CudaNvenc
+                            | waymux_protocol::RecordingCodec::Av1Vulkan
                             // In-process VA-API GPU-imports the dmabuf itself
                             // (encode_dmabuf: DRM_PRIME → scale_vaapi → encode),
                             // falling back to its own readback if unsupported.
@@ -2144,7 +2145,8 @@ impl State {
             codec,
             RecordingCodec::H264Vulkan
                 | RecordingCodec::Ffv1Vulkan
-                | RecordingCodec::H264VulkanLossless,
+                | RecordingCodec::H264VulkanLossless
+                | RecordingCodec::Av1Vulkan,
         );
         // In-process GPU encoders that import the dmabuf themselves (no
         // CPU readback on the compositor thread). For these we forward a
