@@ -753,10 +753,15 @@ fn run_vulkan_encoder(
     let downscale: u32 = std::env::var("WAYMUX_VIEWER_DOWNSCALE")
         .ok()
         .and_then(|s| s.parse().ok())
-        .filter(|&k: &u32| k >= 1 && k <= 8 && w % (2 * k) == 0 && h % (2 * k) == 0)
+        .filter(|&k: &u32| (1..=8).contains(&k) && w % (2 * k) == 0 && h % (2 * k) == 0)
         .unwrap_or(1);
     let (ow, oh) = (w / downscale, h / downscale);
-    info!(downscale, out_width = ow, out_height = oh, "viewer vulkan: stream size");
+    info!(
+        downscale,
+        out_width = ow,
+        out_height = oh,
+        "viewer vulkan: stream size"
+    );
     let recorder = if downscale > 1 {
         VkRecorder::try_new_scaled(ow, oh)
     } else {

@@ -7063,7 +7063,10 @@ pub fn importable_bgra_modifiers() -> &'static [u64] {
         }
         let vk = vulkan_importable_bgra_modifiers();
         let both: Vec<u64> = egl.iter().copied().filter(|m| vk.contains(m)).collect();
-        if both.iter().any(|m| *m != crate::dmabuf::DRM_FORMAT_MOD_LINEAR) {
+        if both
+            .iter()
+            .any(|m| *m != crate::dmabuf::DRM_FORMAT_MOD_LINEAR)
+        {
             tracing::info!(set = ?both, "dmabuf: advertising EGL ∩ Vulkan BGRA modifiers");
             both
         } else {
@@ -7498,7 +7501,11 @@ impl VkRecorder {
         let fr = FrameResources::new(&ctx, width, height, &mut h264_profile)
             .map_err(|e| tracing::warn!("FrameResources::new failed: {e}"))
             .ok()?;
-        let spv = if scaled { BGRA_TO_NV12_SCALED_SPV } else { BGRA_TO_NV12_SPV };
+        let spv = if scaled {
+            BGRA_TO_NV12_SCALED_SPV
+        } else {
+            BGRA_TO_NV12_SPV
+        };
         let pipe = BgraToNv12Pipeline::new_with_spv(&ctx, 1, spv)
             .map_err(|e| tracing::warn!("BgraToNv12Pipeline::new failed: {e}"))
             .ok()?;

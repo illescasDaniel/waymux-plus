@@ -84,6 +84,14 @@ jobs:
         if: matrix.check == 'build'
         # No --all-targets: the MSRV gate covers the publishable lib + bins, not
         # the test/bench targets (which pull dev-deps that need a newer Rust).
+        # Cargo.lock is committed and resolved for the MSRV. If it ever needs
+        # re-resolving here, "fallback" keeps cargo on versions compatible with
+        # the workspace rust-version (same behaviour as resolver = "3"), so a
+        # crate that raises its own MSRV (e.g. uuid 1.29 -> Rust 1.89) cannot
+        # break the 1.88 gate. Regenerate the lock the same way:
+        #   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
         run: cargo build --workspace
 
       - name: test
@@ -197,8 +205,13 @@ jobs:
       # GITLEAKS_LICENSE for GitHub organizations, but the CLI is free. Fetch
       # the latest linux release dynamically so this does not rot.
       - name: Install gitleaks
+        # Authenticate the API call: anonymous requests share the runner IP's
+        # 60/h rate limit and intermittently get 403, which leaves $url empty.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          url=$(curl -fsSL https://api.github.com/repos/gitleaks/gitleaks/releases/latest \
+          url=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/gitleaks/gitleaks/releases/latest \
             | grep -oE 'https://[^"]*_linux_x64\.tar\.gz' | head -1)
           echo "installing gitleaks from $url"
           curl -fsSL "$url" | sudo tar -xz -C /usr/local/bin gitleaks
