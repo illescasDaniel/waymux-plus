@@ -304,6 +304,7 @@ pub fn dispatch(
             secondary_codec,
             mode,
             min_fps,
+            audio,
         } => {
             let codec = codec.unwrap_or_default();
             // Map the protocol-level CaptureMode to the recording crate's
@@ -387,6 +388,16 @@ pub fn dispatch(
                     return SessionCtlResponse::failure(req.id, format!("secondary codec: {e}"));
                 }
             }
+            // Opus track: open the source + encoder now so a bad source or a
+            // codec without in-process muxing fails the RPC instead of
+            // silently recording video only.
+            let audio = match audio {
+                None => None,
+                Some(src) => match crate::audio_rec::start_for_codec(codec, &src) {
+                    Ok(a) => Some(a),
+                    Err(e) => return SessionCtlResponse::failure(req.id, e),
+                },
+            };
             // Hold the lock across check + spawn + store to prevent a TOCTOU
             // race where two concurrent RecordStart RPCs both observe no active
             // recording and each spawn their own ffmpeg process.
@@ -400,6 +411,7 @@ pub fn dispatch(
                 codec,
                 mode,
                 min_fps,
+                audio,
             ) {
                 Ok(h) => h,
                 Err(e) => return SessionCtlResponse::failure(req.id, e),
@@ -411,6 +423,7 @@ pub fn dispatch(
                     sc,
                     mode,
                     min_fps,
+                    None,
                 ) {
                     Ok(h) => Some(h),
                     Err(e) => {

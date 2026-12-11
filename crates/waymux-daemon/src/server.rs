@@ -431,9 +431,10 @@ async fn dispatch(
             secondary_codec,
             mode,
             min_fps,
+            audio,
         } => {
             match registry
-                .record_start(&name, path, codec, secondary_codec, mode, min_fps)
+                .record_start(&name, path, codec, secondary_codec, mode, min_fps, audio)
                 .await
             {
                 Ok(started) => {

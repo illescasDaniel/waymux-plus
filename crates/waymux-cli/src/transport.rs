@@ -93,6 +93,7 @@ pub trait Transport: Send {
         height: u32,
         scale: u32,
         share_audio: bool,
+        audio_sink: bool,
         mem_cap_mb: Option<u32>,
         cpu_cap_pct: Option<u32>,
         disk_quota_mb: Option<u32>,
@@ -158,6 +159,7 @@ impl Transport for LocalTransport {
         height: u32,
         scale: u32,
         share_audio: bool,
+        audio_sink: bool,
         mem_cap_mb: Option<u32>,
         cpu_cap_pct: Option<u32>,
         disk_quota_mb: Option<u32>,
@@ -171,7 +173,13 @@ impl Transport for LocalTransport {
                 width,
                 height,
                 scale,
-                env: Default::default(),
+                env: if audio_sink {
+                    [(waymux_protocol::AUDIO_SINK_ENV.to_string(), "1".to_string())]
+                        .into_iter()
+                        .collect()
+                } else {
+                    Default::default()
+                },
                 share_clipboard: false,
                 share_audio,
                 mem_cap_mb,
@@ -396,6 +404,7 @@ impl Transport for RemoteTransport {
         height: u32,
         _scale: u32,
         _share_audio: bool,
+        _audio_sink: bool,
         mem_cap_mb: Option<u32>,
         _cpu_cap_pct: Option<u32>,
         _disk_quota_mb: Option<u32>,

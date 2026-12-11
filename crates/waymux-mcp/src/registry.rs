@@ -167,6 +167,12 @@ static TOOLS: [ToolSpec; 23] = [
                 "share-audio",
                 "Share host PulseAudio/PipeWire sockets with the session (local-only).",
             ),
+            boolflag(
+                "audio_sink",
+                "audio-sink",
+                "Give the session its own PipeWire null sink: apps play there, never on the \
+                 host speakers; record it with waymux_record_start audio=true (local-only).",
+            ),
             flag(
                 "mem_cap_mb",
                 "mem-cap-mb",
@@ -552,6 +558,19 @@ static TOOLS: [ToolSpec; 23] = [
                 ParamType::IntegerT,
                 false,
                 "Minimum fps pacing; re-encodes the last frame when idle.",
+            ),
+            boolflag(
+                "audio",
+                "audio",
+                "Also record an Opus track from the session's null sink (needs a session \
+                 created with audio_sink and codec h264-vulkan or h264-vulkan-lossless).",
+            ),
+            flag(
+                "audio_source",
+                "audio-source",
+                ParamType::StringT,
+                false,
+                "Record audio from this PulseAudio/PipeWire source instead (implies audio).",
             ),
         ],
     },

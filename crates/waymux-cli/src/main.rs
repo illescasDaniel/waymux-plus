@@ -264,6 +264,12 @@ enum Cmd {
         /// inside it can play (and record) audio. Default off. (Local-only.)
         #[arg(long)]
         share_audio: bool,
+        /// Give the session its own PipeWire null sink (`waymux-<name>`): every
+        /// app spawned into it plays there (PULSE_SINK / PIPEWIRE_NODE), never
+        /// on the host speakers, and `record start --audio` records it.
+        /// Implies --share-audio. (Local-only.)
+        #[arg(long)]
+        audio_sink: bool,
         /// Aggregate memory cap (in MiB) applied via cgroup-v2 to the session.
         #[arg(long)]
         mem_cap_mb: Option<u32>,
@@ -588,6 +594,16 @@ enum RecordCmd {
         /// marketing hero clips; leave unset for visual-regression CI.
         #[arg(long)]
         min_fps: Option<u32>,
+        /// Also record an Opus track (48 kHz stereo, 192 kb/s) from the
+        /// session's null sink (session created with `new --audio-sink`),
+        /// in sync with the video. Needs `--codec h264-vulkan` or
+        /// `h264-vulkan-lossless`.
+        #[arg(long)]
+        audio: bool,
+        /// Record audio from this PulseAudio/PipeWire source instead
+        /// (e.g. `some-sink.monitor`). Implies --audio.
+        #[arg(long)]
+        audio_source: Option<String>,
     },
     /// Stop a session's recording.
     Stop { name: String },
@@ -1004,6 +1020,7 @@ async fn run_with_transport(cmd: Cmd, mut t: Box<dyn Transport>, json: bool) -> 
             size,
             scale,
             share_audio,
+            audio_sink,
             mem_cap_mb,
             cpu_cap_pct,
             disk_quota_mb,
@@ -1018,6 +1035,7 @@ async fn run_with_transport(cmd: Cmd, mut t: Box<dyn Transport>, json: bool) -> 
                     height,
                     scale,
                     share_audio,
+                    audio_sink,
                     mem_cap_mb,
                     cpu_cap_pct,
                     disk_quota_mb,
@@ -1544,6 +1562,8 @@ async fn run_local_only(cmd: Cmd, socket: &std::path::Path, json: bool) -> Resul
                 secondary_codec,
                 mode,
                 min_fps,
+                audio,
+                audio_source,
             } => {
                 // Validate any user-supplied output path CLI-side BEFORE
                 // sending: a path outside the recordings sandbox is caller
@@ -1557,6 +1577,7 @@ async fn run_local_only(cmd: Cmd, socket: &std::path::Path, json: bool) -> Resul
                 let codec = codec.map(RecordingCodec::from);
                 let secondary_codec = secondary_codec.map(RecordingCodec::from);
                 let mode = mode.map(waymux_protocol::CaptureMode::from);
+                let audio = audio_source.or(audio.then(String::new));
                 let r: SessionCtlRecordStarted = conn
                     .request(RequestMethod::RecordStart {
                         name,
@@ -1565,6 +1586,7 @@ async fn run_local_only(cmd: Cmd, socket: &std::path::Path, json: bool) -> Resul
                         secondary_codec,
                         mode,
                         min_fps,
+                        audio,
                     })
                     .await?
                     .decode_result()

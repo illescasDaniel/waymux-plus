@@ -77,6 +77,9 @@ struct SessionEntry {
     /// don't contend; `Arc` so the lock can be cheaply cloned out of the
     /// sessions map and handed to drainer tasks (audit H11).
     log_history: Arc<Mutex<std::collections::VecDeque<(String, String)>>>,
+    /// Per-session PipeWire null sink (`waymux new --audio-sink`); every
+    /// spawned child gets `PULSE_SINK` / `PIPEWIRE_NODE` pointing at it.
+    audio_sink: Option<String>,
     /// Persistent control-socket connection. Opened lazily on the first
     /// `session_control()` call, reused across subsequent calls. Audit H8:
     /// the pre-fix code opened a fresh `UnixStream` per RPC, paying
@@ -274,6 +277,16 @@ impl Registry {
     ) -> Result<CreateSessionResult> {
         validate_session_name(&name)?;
         validate_output_size(width, height)?;
+        // `waymux new --audio-sink` arrives as an env key (see
+        // `waymux_protocol::AUDIO_SINK_ENV`): strip it from the session
+        // process env and pass the explicit flag instead.
+        let mut env = env;
+        let audio_sink = env
+            .remove(waymux_protocol::AUDIO_SINK_ENV)
+            .filter(|v| v == "1")
+            .map(|_| waymux_protocol::audio_sink_name(&name));
+        // The sink is shared with the host audio server: let apps reach it.
+        let share_audio = share_audio || audio_sink.is_some();
 
         // `api_key_id` is wire-driven from `waymux-protocol`'s
         // `CreateSessionParams`; it is consumed only by the metering build's
@@ -356,6 +369,11 @@ impl Registry {
             })
             .args(if share_audio {
                 &["--share-audio"][..]
+            } else {
+                &[][..]
+            })
+            .args(if audio_sink.is_some() {
+                &["--audio-sink"][..]
             } else {
                 &[][..]
             })
@@ -531,6 +549,7 @@ impl Registry {
                     #[cfg(feature = "metering")]
                     api_key_id,
                     log_history: log_history.clone(),
+                    audio_sink: audio_sink.clone(),
                     control_conn: Arc::new(Mutex::new(None)),
                 },
             );
@@ -711,7 +730,7 @@ impl Registry {
             bail!(SpawnError::ArgvTooLarge);
         }
 
-        let (inner_dir, wayland_display) = {
+        let (inner_dir, wayland_display, audio_sink) = {
             let sessions = self.inner.sessions.lock().await;
             let s = sessions
                 .get(session_name)
@@ -729,7 +748,7 @@ impl Registry {
                 .ok_or_else(|| anyhow!("inner socket has no file name"))?
                 .to_string_lossy()
                 .into_owned();
-            (dir, display)
+            (dir, display, s.audio_sink.clone())
         };
 
         let mut cmd = Command::new(&argv[0]);
@@ -759,6 +778,18 @@ impl Registry {
         cmd.env("XDG_RUNTIME_DIR", &inner_dir);
         cmd.env("WAYLAND_DISPLAY", &wayland_display);
         cmd.env("XDG_SESSION_TYPE", "wayland");
+        if let Some(sink) = &audio_sink {
+            // Route the app's sound into the session's null sink (never the
+            // user's speakers) and point libpulse/libpipewire at the user's
+            // server explicitly: XDG_RUNTIME_DIR is the session dir here, and
+            // callers like kde.sh override it again.
+            // SAFETY: getuid is infallible.
+            let uid = unsafe { libc::getuid() };
+            cmd.env("PULSE_SINK", sink);
+            cmd.env("PIPEWIRE_NODE", sink);
+            cmd.env("PULSE_SERVER", format!("unix:/run/user/{uid}/pulse/native"));
+            cmd.env("PIPEWIRE_RUNTIME_DIR", format!("/run/user/{uid}"));
+        }
         cmd.env("MOZ_ENABLE_WAYLAND", "1"); // Firefox ≤ 121 explicit opt-in
                                             // waymux captures and streams the session, so spawned clients must hand
                                             // out an encoder-importable dmabuf. AMD's DCC tiling produces modifiers
@@ -1259,6 +1290,7 @@ impl Registry {
 
     /// Start recording a session's output to an MKV file.
     /// Returns the resolved output paths (primary and optional secondary).
+    #[allow(clippy::too_many_arguments)]
     pub async fn record_start(
         &self,
         name: &str,
@@ -1267,6 +1299,7 @@ impl Registry {
         secondary_codec: Option<waymux_protocol::RecordingCodec>,
         mode: Option<waymux_protocol::CaptureMode>,
         min_fps: Option<u32>,
+        audio: Option<String>,
     ) -> Result<SessionCtlRecordStarted> {
         let resp = self
             .session_control(
@@ -1277,6 +1310,7 @@ impl Registry {
                     secondary_codec,
                     mode,
                     min_fps,
+                    audio,
                 },
             )
             .await?;

@@ -66,6 +66,7 @@ async fn remote_new_posts_json_body() {
             720,
             /*scale*/ 1,
             /*share_audio*/ false,
+            /*audio_sink*/ false,
             Some(512),
             None,
             None,
@@ -110,7 +111,7 @@ async fn remote_402_yields_quota_msg() {
 
     let mut t = RemoteTransport::new(server.uri(), "wmx_x").unwrap();
     let err = t
-        .create_session("x", 800, 600, 1, false, None, None, None, None, None)
+        .create_session("x", 800, 600, 1, false, false, None, None, None, None, None)
         .await
         .expect_err("should error on 402");
     assert!(

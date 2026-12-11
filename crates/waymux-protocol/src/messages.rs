@@ -343,6 +343,14 @@ pub enum RequestMethod {
         /// hero clip; leave None to keep small files for idle content.
         #[serde(default)]
         min_fps: Option<u32>,
+        /// Record an Opus audio track into the same MKV. None (default) =
+        /// video only. `Some("")` = the monitor of the session's own null
+        /// sink (session created with `--audio-sink`); `Some(source)` = any
+        /// PulseAudio/PipeWire source name (e.g. `foo.monitor`). Only the
+        /// in-process MKV codecs (h264-vulkan, h264-vulkan-lossless) mux
+        /// audio; others fail at start.
+        #[serde(default)]
+        audio: Option<String>,
     },
     RecordStop {
         name: String,
@@ -1053,6 +1061,14 @@ pub enum SessionCtlMethod {
         mode: Option<CaptureMode>,
         #[serde(default)]
         min_fps: Option<u32>,
+        /// Record an Opus audio track into the same MKV. None (default) =
+        /// video only. `Some("")` = the monitor of the session's own null
+        /// sink (session created with `--audio-sink`); `Some(source)` = any
+        /// PulseAudio/PipeWire source name (e.g. `foo.monitor`). Only the
+        /// in-process MKV codecs (h264-vulkan, h264-vulkan-lossless) mux
+        /// audio; others fail at start.
+        #[serde(default)]
+        audio: Option<String>,
     },
     /// Stop an active recording and finalize the MKV container.
     RecordStop,
@@ -1667,6 +1683,7 @@ mod tests {
                 secondary_codec: None,
                 mode: Some(CaptureMode::WholeDesktop),
                 min_fps: Some(60),
+                audio: None,
             },
         };
         let mut buf = Vec::new();
@@ -1680,6 +1697,7 @@ mod tests {
                 secondary_codec,
                 mode,
                 min_fps,
+                ..
             } => {
                 assert_eq!(name, "xonotic");
                 assert_eq!(path, Some("/tmp/test.mkv".into()));
@@ -1704,6 +1722,7 @@ mod tests {
                 secondary_codec: Some(RecordingCodec::H264Vulkan),
                 mode: None,
                 min_fps: Some(60),
+                audio: None,
             },
         };
         let mut buf = Vec::new();
@@ -1735,6 +1754,7 @@ mod tests {
                 secondary_codec: None,
                 mode: None,
                 min_fps: None,
+                audio: None,
             },
         };
         let mut buf = Vec::new();
@@ -1879,6 +1899,7 @@ mod tests {
                 secondary_codec: None,
                 mode: None,
                 min_fps: None,
+                audio: None,
             },
         };
         let mut buf = Vec::new();
@@ -1891,6 +1912,7 @@ mod tests {
                 secondary_codec,
                 mode,
                 min_fps,
+                ..
             } => {
                 assert!(path.is_none());
                 assert_eq!(codec, None);

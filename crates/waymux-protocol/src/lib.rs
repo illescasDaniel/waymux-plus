@@ -17,3 +17,15 @@ mod messages;
 
 pub use codec::{decode_frame, encode_frame, DecodeError, EncodeError, MAX_FRAME_SIZE};
 pub use messages::*;
+
+/// `CreateSessionParams.env` key that asks the daemon for a per-session
+/// PipeWire null sink (`waymux new --audio-sink`). The daemon strips it
+/// from the session process env, creates the sink through the session and
+/// points every spawned app at it (`PULSE_SINK` / `PIPEWIRE_NODE`).
+pub const AUDIO_SINK_ENV: &str = "WAYMUX_AUDIO_SINK";
+
+/// Name of the per-session null sink (its monitor source is
+/// `<name>.monitor`).
+pub fn audio_sink_name(session: &str) -> String {
+    format!("waymux-{session}")
+}

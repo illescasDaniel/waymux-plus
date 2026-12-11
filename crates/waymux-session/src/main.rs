@@ -13,6 +13,7 @@ use tracing::{info, warn};
 mod attach_proto;
 mod attach_server;
 mod audio;
+mod audio_rec;
 mod buffer;
 mod composite;
 mod compositor;
@@ -70,6 +71,10 @@ struct Args {
     /// runtime dir so spawned apps can auto-discover audio.
     #[arg(long, default_value_t = false)]
     share_audio: bool,
+    /// Create this session's PipeWire null sink (`waymux-<name>`), removed
+    /// on exit. The daemon routes spawned apps to it.
+    #[arg(long, default_value_t = false)]
+    audio_sink: bool,
     /// multi-workspace: when set, auto-issue ViewerStart on this
     /// session's own control socket once the compositor is ready. The
     /// existing ViewerStart handler in control.rs spawns
@@ -150,6 +155,19 @@ async fn main() -> Result<()> {
         audio::setup(&session_dir)
     } else {
         audio::AudioLinks::empty()
+    };
+    let null_sink = if args.audio_sink {
+        match audio::create_null_sink(&args.name) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                // Without the sink, PULSE_SINK would fall back to the
+                // default device (the user's speakers): refuse to start.
+                audio::cleanup(&audio_links);
+                anyhow::bail!("audio sink: {e}");
+            }
+        }
+    } else {
+        None
     };
 
     // Set up the event pipe if the daemon gave us one.
@@ -281,6 +299,7 @@ async fn main() -> Result<()> {
     if let Some(t) = event_task {
         t.abort();
     }
+    drop(null_sink); // unloads the session's null sink
     audio::cleanup(&audio_links);
     Ok(())
 }

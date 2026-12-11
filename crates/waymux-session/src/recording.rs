@@ -22,6 +22,7 @@ use std::sync::{
 use tracing::{info, warn};
 use wayland_server::protocol::wl_buffer::WlBuffer;
 
+use crate::audio_rec::{mkv_writer_h264, park_thread_audio};
 use crate::dmabuf::DmabufBufferData;
 
 /// How long each codec's recording thread waits for its first frame
@@ -437,6 +438,7 @@ pub fn spawn_recording_thread(
     codec: waymux_protocol::RecordingCodec,
     mode: CaptureMode,
     min_fps: Option<u32>,
+    audio: Option<crate::audio_rec::AudioCapture>,
 ) -> Result<RecordingHandle, String> {
     // Fail fast on a codec the GPU can't actually encode, rather than spawning a
     // recording thread that dies after the first frame (logging only a warning)
@@ -479,7 +481,7 @@ pub fn spawn_recording_thread(
         let codec_for_thread = codec;
         std::thread::Builder::new()
             .name("waymux-recording".into())
-            .spawn(move || match codec_for_thread {
+            .spawn(move || match park_thread_audio(audio, codec_for_thread) {
                 waymux_protocol::RecordingCodec::H264Vulkan => {
                     vulkan_recording_thread(slot, stop, path, min_fps);
                 }
@@ -659,14 +661,13 @@ fn vulkan_recording_thread(
             return;
         }
     };
-    let mut writer =
-        match waymux_mux_mkv::MkvWriter::new(std::io::BufWriter::new(file), w, h, &codec_private) {
-            Ok(w) => w,
-            Err(e) => {
-                warn!(error = %e, "vulkan recording: MkvWriter::new failed");
-                return;
-            }
-        };
+    let mut writer = match mkv_writer_h264(std::io::BufWriter::new(file), w, h, &codec_private) {
+        Ok(w) => w,
+        Err(e) => {
+            warn!(error = %e, "vulkan recording: MkvWriter::new failed");
+            return;
+        }
+    };
 
     let start = std::time::Instant::now();
     let mut frames: u64 = 0;
@@ -1311,14 +1312,13 @@ fn vulkan_lossless_recording_thread(
             return;
         }
     };
-    let mut writer =
-        match waymux_mux_mkv::MkvWriter::new(std::io::BufWriter::new(file), w, h, &codec_private) {
-            Ok(w) => w,
-            Err(e) => {
-                warn!(error = %e, "vulkan-lossless recording: MkvWriter::new failed");
-                return;
-            }
-        };
+    let mut writer = match mkv_writer_h264(std::io::BufWriter::new(file), w, h, &codec_private) {
+        Ok(w) => w,
+        Err(e) => {
+            warn!(error = %e, "vulkan-lossless recording: MkvWriter::new failed");
+            return;
+        }
+    };
 
     let start = std::time::Instant::now();
     let mut frames: u64 = 0;

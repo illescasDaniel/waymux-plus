@@ -7,9 +7,10 @@
 //! H.264 NAL units in memory; this muxer accepts those units along with
 //! a PTS and writes a valid MKV file to any `impl io::Write`.
 //!
-//! Single track only. No audio. SimpleBlock for all frames (no B-frames
-//! from `VK_KHR_video_encode_h264` at baseline/main profile, so the
-//! richer BlockGroup machinery is unnecessary).
+//! One video track, plus an optional audio track fed by an
+//! [`AudioFeed`] (see [`MkvWriter::new_for_codec_with_audio`]). SimpleBlock
+//! for all frames (no B-frames from `VK_KHR_video_encode_h264` at
+//! baseline/main profile, so the richer BlockGroup machinery is unnecessary).
 //!
 //! ## Usage
 //!
@@ -26,9 +27,14 @@
 //! let buf = mux.finish()?;
 //! ```
 
+use std::collections::VecDeque;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::time::Instant;
 
+pub mod audio;
 pub mod ebml;
+
+pub use audio::{AudioFeed, AudioPacket, AudioTrackInfo};
 
 use ebml::{
     write_element_bytes, write_element_f64, write_element_id, write_element_size,
@@ -64,16 +70,30 @@ const ID_CODEC_PRIVATE: u32 = 0x63A2;
 const ID_VIDEO: u32 = 0xE0;
 const ID_PIXEL_WIDTH: u32 = 0xB0;
 const ID_PIXEL_HEIGHT: u32 = 0xBA;
+const ID_CODEC_DELAY: u32 = 0x56AA;
+const ID_SEEK_PRE_ROLL: u32 = 0x56BB;
+const ID_AUDIO: u32 = 0xE1;
+const ID_SAMPLING_FREQUENCY: u32 = 0xB5;
+const ID_CHANNELS: u32 = 0x9F;
 
 const ID_CLUSTER: u32 = 0x1F43_B675;
 const ID_TIMECODE: u32 = 0xE7;
 const ID_SIMPLE_BLOCK: u32 = 0xA3;
 
 const TRACK_TYPE_VIDEO: u64 = 1;
+const TRACK_TYPE_AUDIO: u64 = 2;
 const TRACK_NUMBER: u64 = 1;
+const AUDIO_TRACK_NUMBER: u64 = 2;
 const TIMECODE_SCALE_NS: u64 = 1_000_000; // 1 ms per timecode unit
 
 const CLUSTER_DURATION_MS: i64 = 1000;
+/// With an audio track, video frames wait (in memory) until audio up to
+/// their PTS has arrived so blocks are written in timestamp order. Never
+/// longer than this, so a stalled audio source can't hold video forever.
+const MAX_VIDEO_HOLD_MS: i64 = 300;
+/// Audio packets wait for the video that might precede them; video PTS are
+/// sampled before encoding, so allow this much encode latency.
+const VIDEO_PTS_SLACK_MS: i64 = 200;
 
 /// Streaming MKV muxer. Writes one H.264 video track.
 ///
@@ -95,6 +115,23 @@ pub struct MkvWriter<W: Write + Seek> {
     /// the file. `finish()` seeks here and overwrites the placeholder
     /// 0.0 with the real duration in ms.
     duration_value_offset: u64,
+    /// Optional audio track state (None = video-only, the legacy path).
+    audio: Option<AudioState>,
+}
+
+struct AudioState {
+    feed: Box<dyn AudioFeed>,
+    t0: Instant,
+    /// Video frames not yet written: (data, pts_ms, keyframe).
+    pending_video: VecDeque<(Vec<u8>, i64, bool)>,
+    pending_audio: VecDeque<AudioPacket>,
+    /// End (pts + duration) of the newest audio packet received.
+    audio_horizon_ms: i64,
+    /// PTS of the newest video frame received.
+    video_horizon_ms: i64,
+    /// End of the last audio block written (for Duration).
+    last_audio_end_ms: i64,
+    blocks_total: u64,
 }
 
 impl<W: Write + Seek> MkvWriter<W> {
@@ -113,16 +150,57 @@ impl<W: Write + Seek> MkvWriter<W> {
     /// libav's FFV1 output, etc. `codec_private` is the codec's
     /// CodecPrivate bytes (avcC for H.264; extradata as-is for FFV1).
     pub fn new_for_codec(
-        mut inner: W,
+        inner: W,
         width: u32,
         height: u32,
         codec_private: &[u8],
         codec_id: &str,
     ) -> io::Result<Self> {
+        Self::new_for_codec_with_audio(inner, width, height, codec_private, codec_id, None)
+    }
+
+    /// Like [`MkvWriter::new_for_codec`], plus an optional audio track.
+    ///
+    /// With `audio = Some(feed)`, the instant this constructor returns is
+    /// the audio timeline's t=0 ([`AudioFeed::start`]); callers should take
+    /// their video PTS-0 instant right after it (the recording threads do
+    /// `let start = Instant::now()` on the next line). Audio packets are
+    /// pulled on every [`MkvWriter::write_frame`] and in [`MkvWriter::finish`],
+    /// and both tracks are written in timestamp order.
+    pub fn new_for_codec_with_audio(
+        mut inner: W,
+        width: u32,
+        height: u32,
+        codec_private: &[u8],
+        codec_id: &str,
+        audio: Option<Box<dyn AudioFeed>>,
+    ) -> io::Result<Self> {
+        let audio_info = audio.as_ref().map(|f| f.track());
         write_ebml_header(&mut inner)?;
         write_segment_start(&mut inner)?;
         let duration_value_offset = write_info(&mut inner)?;
-        write_tracks(&mut inner, width, height, codec_private, codec_id)?;
+        write_tracks(
+            &mut inner,
+            width,
+            height,
+            codec_private,
+            codec_id,
+            audio_info.as_ref(),
+        )?;
+        let audio = audio.map(|mut feed| {
+            let t0 = Instant::now();
+            feed.start(t0);
+            AudioState {
+                feed,
+                t0,
+                pending_video: VecDeque::new(),
+                pending_audio: VecDeque::new(),
+                audio_horizon_ms: 0,
+                video_horizon_ms: 0,
+                last_audio_end_ms: 0,
+                blocks_total: 0,
+            }
+        });
         Ok(Self {
             inner,
             cluster_open: false,
@@ -130,7 +208,18 @@ impl<W: Write + Seek> MkvWriter<W> {
             frames_total: 0,
             last_pts_ms: 0,
             duration_value_offset,
+            audio,
         })
+    }
+
+    /// True when this writer has an audio track.
+    pub fn has_audio(&self) -> bool {
+        self.audio.is_some()
+    }
+
+    /// Audio blocks written so far.
+    pub fn audio_blocks_total(&self) -> u64 {
+        self.audio.as_ref().map_or(0, |a| a.blocks_total)
     }
 
     /// Write one encoded frame. `pts_ms` is milliseconds from
@@ -146,23 +235,103 @@ impl<W: Write + Seek> MkvWriter<W> {
         pts_ms: i64,
         is_keyframe: bool,
     ) -> io::Result<()> {
-        // Open a new Cluster on the first frame or when the PTS exceeds
-        // the current cluster's window. Each cluster is unknown-size
-        // (streaming-friendly).
-        let need_new_cluster = !self.cluster_open
-            || (pts_ms - self.cluster_base_ms) > CLUSTER_DURATION_MS
-            // Always start a new cluster on a keyframe — makes seeking
-            // robust and matches ffmpeg's mkv mux behavior.
-            || (is_keyframe && (pts_ms - self.cluster_base_ms) > 50);
-        if need_new_cluster {
-            write_cluster_start(&mut self.inner, pts_ms)?;
-            self.cluster_open = true;
-            self.cluster_base_ms = pts_ms;
+        if let Some(a) = self.audio.as_mut() {
+            a.pending_video
+                .push_back((nal_data.to_vec(), pts_ms, is_keyframe));
+            a.video_horizon_ms = a.video_horizon_ms.max(pts_ms);
+            return self.pump_audio(false);
         }
+        self.write_video_block(nal_data, pts_ms, is_keyframe)
+    }
+
+    fn write_video_block(
+        &mut self,
+        nal_data: &[u8],
+        pts_ms: i64,
+        is_keyframe: bool,
+    ) -> io::Result<()> {
+        // Always start a new cluster on a keyframe — makes seeking
+        // robust and matches ffmpeg's mkv mux behavior.
+        let force = is_keyframe && (pts_ms - self.cluster_base_ms) > 50;
+        self.ensure_cluster(pts_ms, force)?;
         let delta = (pts_ms - self.cluster_base_ms) as i16;
         write_simple_block(&mut self.inner, TRACK_NUMBER, delta, is_keyframe, nal_data)?;
         self.frames_total += 1;
         self.last_pts_ms = pts_ms;
+        Ok(())
+    }
+
+    /// Open a new Cluster on the first block, when the PTS leaves the
+    /// current cluster's window (the SimpleBlock delta is an i16), or when
+    /// `force` is set. Each cluster is unknown-size (streaming-friendly).
+    fn ensure_cluster(&mut self, pts_ms: i64, force: bool) -> io::Result<()> {
+        let d = pts_ms - self.cluster_base_ms;
+        if !self.cluster_open || force || !(0..=CLUSTER_DURATION_MS).contains(&d) {
+            write_cluster_start(&mut self.inner, pts_ms)?;
+            self.cluster_open = true;
+            self.cluster_base_ms = pts_ms.max(0);
+        }
+        Ok(())
+    }
+
+    fn write_audio_block(&mut self, pkt: &AudioPacket) -> io::Result<()> {
+        self.ensure_cluster(pkt.pts_ms, false)?;
+        let delta = (pkt.pts_ms - self.cluster_base_ms) as i16;
+        write_simple_block(&mut self.inner, AUDIO_TRACK_NUMBER, delta, true, &pkt.data)?;
+        if let Some(a) = self.audio.as_mut() {
+            a.blocks_total += 1;
+            a.last_audio_end_ms = a.last_audio_end_ms.max(pkt.pts_ms + pkt.duration_ms);
+        }
+        Ok(())
+    }
+
+    /// Pull ready audio packets from the feed and write every queued block
+    /// (audio or video) whose place in timestamp order is settled.
+    /// `flush` writes everything that is queued.
+    fn pump_audio(&mut self, flush: bool) -> io::Result<()> {
+        let Some(a) = self.audio.as_mut() else {
+            return Ok(());
+        };
+        while let Some(p) = a.feed.try_next() {
+            if p.pts_ms < 0 {
+                continue;
+            }
+            a.audio_horizon_ms = a.audio_horizon_ms.max(p.pts_ms + p.duration_ms);
+            a.pending_audio.push_back(p);
+        }
+        let now_ms = a.t0.elapsed().as_millis() as i64;
+        loop {
+            let a = self.audio.as_mut().expect("audio state");
+            let v_pts = a.pending_video.front().map(|v| v.1);
+            let a_pts = a.pending_audio.front().map(|p| p.pts_ms);
+            let write_video = match (v_pts, a_pts) {
+                // Audio arrives in order: once a later audio packet is
+                // queued, nothing earlier than the video frame can come.
+                (Some(v), Some(ap)) => ap > v,
+                (Some(v), None) => {
+                    if flush || v <= a.audio_horizon_ms || now_ms - v > MAX_VIDEO_HOLD_MS {
+                        true
+                    } else {
+                        break;
+                    }
+                }
+                (None, Some(ap)) => {
+                    if flush || ap <= a.video_horizon_ms || ap < now_ms - VIDEO_PTS_SLACK_MS {
+                        false
+                    } else {
+                        break;
+                    }
+                }
+                (None, None) => break,
+            };
+            if write_video {
+                let (data, pts, kf) = a.pending_video.pop_front().expect("video");
+                self.write_video_block(&data, pts, kf)?;
+            } else {
+                let p = a.pending_audio.pop_front().expect("audio");
+                self.write_audio_block(&p)?;
+            }
+        }
         Ok(())
     }
 
@@ -176,10 +345,24 @@ impl<W: Write + Seek> MkvWriter<W> {
     /// patch — strict demuxers (LosslessCut, some pro NLEs) refuse to
     /// open a file with `Duration=0.0`.
     pub fn finish(mut self) -> io::Result<W> {
+        // Audio: stop the feed, take everything up to the end of the last
+        // video frame, and write all queued blocks in order.
+        let mut audio_end_ms = 0i64;
+        if let Some(a) = self.audio.as_mut() {
+            let video_end_ms = a.video_horizon_ms.max(self.last_pts_ms) + 16;
+            for p in a.feed.finish(video_end_ms) {
+                if p.pts_ms >= 0 {
+                    a.pending_audio.push_back(p);
+                }
+            }
+            a.pending_audio.retain(|p| p.pts_ms < video_end_ms);
+            self.pump_audio(true)?;
+            audio_end_ms = self.audio.as_ref().map_or(0, |a| a.last_audio_end_ms);
+        }
         // Compute final duration: last PTS plus an estimated single-frame
         // budget so the duration spans the last frame's display window.
         // The exact value matters less than "non-zero, larger than last PTS".
-        let duration_ms = self.last_pts_ms.max(0) as f64 + 16.0;
+        let duration_ms = (self.last_pts_ms.max(0) as f64 + 16.0).max(audio_end_ms as f64);
         // Seek + overwrite the placeholder f64 in the Info block.
         self.inner
             .seek(SeekFrom::Start(self.duration_value_offset))?;
@@ -252,6 +435,7 @@ fn write_tracks<W: Write>(
     height: u32,
     codec_private: &[u8],
     codec_id: &str,
+    audio: Option<&AudioTrackInfo>,
 ) -> io::Result<()> {
     // Video sub-element.
     let mut video_body = Vec::with_capacity(32);
@@ -275,6 +459,35 @@ fn write_tracks<W: Write>(
     write_element_id(&mut tracks_body, ID_TRACK_ENTRY)?;
     write_element_size(&mut tracks_body, track_body.len() as u64)?;
     tracks_body.extend_from_slice(&track_body);
+
+    if let Some(info) = audio {
+        let mut audio_body = Vec::with_capacity(32);
+        write_element_f64(&mut audio_body, ID_SAMPLING_FREQUENCY, info.sample_rate)?;
+        write_element_u64(&mut audio_body, ID_CHANNELS, info.channels)?;
+
+        let mut at = Vec::with_capacity(96 + info.codec_private.len());
+        write_element_u64(&mut at, ID_TRACK_NUMBER, AUDIO_TRACK_NUMBER)?;
+        write_element_u64(&mut at, ID_TRACK_UID, 0x0A0D_10A0)?;
+        write_element_u64(&mut at, ID_TRACK_TYPE, TRACK_TYPE_AUDIO)?;
+        write_element_u64(&mut at, ID_FLAG_LACING, 0)?;
+        write_element_str(&mut at, ID_CODEC_ID, &info.codec_id)?;
+        if !info.codec_private.is_empty() {
+            write_element_bytes(&mut at, ID_CODEC_PRIVATE, &info.codec_private)?;
+        }
+        if info.codec_delay_ns > 0 {
+            write_element_u64(&mut at, ID_CODEC_DELAY, info.codec_delay_ns)?;
+        }
+        if info.seek_preroll_ns > 0 {
+            write_element_u64(&mut at, ID_SEEK_PRE_ROLL, info.seek_preroll_ns)?;
+        }
+        write_element_id(&mut at, ID_AUDIO)?;
+        write_element_size(&mut at, audio_body.len() as u64)?;
+        at.extend_from_slice(&audio_body);
+
+        write_element_id(&mut tracks_body, ID_TRACK_ENTRY)?;
+        write_element_size(&mut tracks_body, at.len() as u64)?;
+        tracks_body.extend_from_slice(&at);
+    }
 
     write_element_id(w, ID_TRACKS)?;
     write_element_size(w, tracks_body.len() as u64)?;
@@ -425,6 +638,129 @@ mod tests {
             cluster_count >= 5,
             "expected ≥5 clusters in a 5s recording, got {cluster_count}"
         );
+    }
+
+    /// Fake audio feed: one 20 ms packet per call, up to `end_ms`.
+    struct FakeFeed {
+        next_ms: i64,
+        ready_until_ms: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    }
+    impl AudioFeed for FakeFeed {
+        fn track(&self) -> AudioTrackInfo {
+            let mut head = b"OpusHead".to_vec();
+            head.extend_from_slice(&[1, 2]);
+            head.extend_from_slice(&312u16.to_le_bytes());
+            head.extend_from_slice(&48000u32.to_le_bytes());
+            head.extend_from_slice(&[0, 0, 0]);
+            AudioTrackInfo {
+                codec_id: "A_OPUS".into(),
+                codec_private: head,
+                sample_rate: 48000.0,
+                channels: 2,
+                codec_delay_ns: 6_500_000,
+                seek_preroll_ns: 80_000_000,
+            }
+        }
+        fn start(&mut self, _t0: Instant) {}
+        fn try_next(&mut self) -> Option<AudioPacket> {
+            if self.next_ms + 20
+                > self
+                    .ready_until_ms
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return None;
+            }
+            let p = AudioPacket {
+                pts_ms: self.next_ms,
+                duration_ms: 20,
+                data: vec![0xFC, 0xFF, 0xFE],
+            };
+            self.next_ms += 20;
+            Some(p)
+        }
+        fn finish(&mut self, end_ms: i64) -> Vec<AudioPacket> {
+            self.ready_until_ms
+                .store(end_ms + 20, std::sync::atomic::Ordering::Relaxed);
+            std::iter::from_fn(|| self.try_next()).collect()
+        }
+    }
+
+    /// Reads (track, absolute block time) for every SimpleBlock via ffprobe.
+    fn probe_packets(path: &std::path::Path) -> Option<Vec<(u32, f64)>> {
+        use std::process::Command;
+        let out = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "packet=stream_index,pts_time",
+                "-of",
+                "csv=p=0",
+                path.to_str().unwrap(),
+            ])
+            .output()
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let mut it = l.split(',');
+                    let s = it.next()?.parse().ok()?;
+                    let t = it.next()?.parse().ok()?;
+                    Some((s, t))
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn audio_track_is_interleaved_in_order() {
+        use std::process::Command;
+        if Command::new("ffprobe").arg("-version").output().is_err() {
+            eprintln!("ffprobe not available; skipping");
+            return;
+        }
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path().to_owned();
+        {
+            let file = std::fs::File::create(&path).unwrap();
+            let ready = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+            let feed = FakeFeed {
+                next_ms: 0,
+                ready_until_ms: ready.clone(),
+            };
+            let mut mux = MkvWriter::new_for_codec_with_audio(
+                file,
+                1280,
+                720,
+                &fake_avcc(),
+                "V_MPEG4/ISO/AVC",
+                Some(Box::new(feed)),
+            )
+            .unwrap();
+            // Audio arrives ~50 ms behind video, as a real capture does.
+            for i in 0..120i64 {
+                let pts = i * 16;
+                ready.store(pts - 50, std::sync::atomic::Ordering::Relaxed);
+                mux.write_frame(b"\x00\x00\x00\x01\x65\x88", pts, true)
+                    .unwrap();
+            }
+            mux.finish().unwrap();
+        }
+        let pkts = probe_packets(&path).expect("ffprobe");
+        let audio: Vec<f64> = pkts.iter().filter(|p| p.0 == 1).map(|p| p.1).collect();
+        let video: Vec<f64> = pkts.iter().filter(|p| p.0 == 0).map(|p| p.1).collect();
+        assert_eq!(video.len(), 120);
+        // 120 frames * 16 ms = 1.92 s (+16 ms) → 97 packets of 20 ms.
+        assert!(audio.len() >= 95, "audio packets: {}", audio.len());
+        // File order must be non-decreasing in time across both tracks
+        // (allowing the Opus CodecDelay shift of 6.5 ms on audio).
+        let mut last = f64::MIN;
+        for (s, t) in &pkts {
+            let t = if *s == 1 { t + 0.007 } else { *t };
+            assert!(t + 1e-3 >= last, "out of order at {t} after {last}");
+            last = t;
+        }
     }
 
     /// Round-trip the muxer output through ffprobe if available on the
