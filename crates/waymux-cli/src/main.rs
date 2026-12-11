@@ -601,8 +601,8 @@ enum RecordCmd {
         min_fps: Option<u32>,
         /// Also record an Opus track (48 kHz stereo, 192 kb/s) from the
         /// session's null sink (session created with `new --audio-sink`),
-        /// in sync with the video. Needs `--codec h264-vulkan` or
-        /// `h264-vulkan-lossless`.
+        /// in sync with the video. Needs `--codec h264-vulkan`,
+        /// `h264-vulkan-lossless` or `av1-vulkan`.
         #[arg(long)]
         audio: bool,
         /// Record audio from this PulseAudio/PipeWire source instead

@@ -499,9 +499,9 @@ pub fn start_for_codec(
     source: &str,
 ) -> Result<AudioCapture, String> {
     use waymux_protocol::RecordingCodec as C;
-    if !matches!(codec, C::H264Vulkan | C::H264VulkanLossless) {
+    if !matches!(codec, C::H264Vulkan | C::H264VulkanLossless | C::Av1Vulkan) {
         return Err(format!(
-            "--audio is only supported with --codec h264-vulkan or h264-vulkan-lossless (got {codec:?})"
+            "--audio is only supported with --codec h264-vulkan, h264-vulkan-lossless or av1-vulkan (got {codec:?})"
         ));
     }
     let source = if source.is_empty() {

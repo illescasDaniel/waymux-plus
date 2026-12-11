@@ -1253,7 +1253,8 @@ pub fn open_av1_mkv<W: std::io::Write + std::io::Seek>(
     enc: &Av1VkEncoder,
     inner: W,
 ) -> std::io::Result<waymux_mux_mkv::MkvWriter<W>> {
-    waymux_mux_mkv::MkvWriter::new_for_codec(inner, enc.width(), enc.height(), enc.av1c(), "V_AV1")
+    // Picks up the session's Opus capture when `--audio` is on (`audio_rec`).
+    crate::audio_rec::mkv_writer(inner, enc.width(), enc.height(), enc.av1c(), "V_AV1")
 }
 
 #[cfg(test)]

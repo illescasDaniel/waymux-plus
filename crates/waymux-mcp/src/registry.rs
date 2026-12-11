@@ -563,7 +563,7 @@ static TOOLS: [ToolSpec; 23] = [
                 "audio",
                 "audio",
                 "Also record an Opus track from the session's null sink (needs a session \
-                 created with audio_sink and codec h264-vulkan or h264-vulkan-lossless).",
+                 created with audio_sink and codec h264-vulkan, h264-vulkan-lossless or av1-vulkan).",
             ),
             flag(
                 "audio_source",
