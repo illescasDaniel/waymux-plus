@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300" viewBox="0 0 900 300" role="img" aria-labelledby="t d" font-family="DejaVu Sans, Verdana, sans-serif">
+  <title id="t">waymux-plus recording pipeline (av1-vulkan with Opus audio)</title>
+  <desc id="d">A nested KWin draws each frame into a dmabuf. waymux-session waits for the present barrier (a ping answered after frame done and presented) when the commit has no explicit-sync acquire point, then imports the dmabuf into Vulkan, converts BGRA to 10-bit P010 with a compute shader and encodes it with ffmpeg av1_vulkan. In parallel, apps play into the session's PipeWire null sink, whose monitor is captured and encoded with libopus as 48 kHz stereo Opus. Both tracks are muxed into one MKV file. Pixels stay on the GPU.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b6475"/>
+    </marker>
+  </defs>
+  <rect width="900" height="300" fill="#ffffff"/>
+  <g font-size="13" fill="#1d2433" text-anchor="middle">
+    <!-- video row -->
+    <rect x="15" y="30" width="140" height="70" rx="10" fill="#e8f0ff" stroke="#3b6fd8" stroke-width="2"/>
+    <text x="85" y="60" font-weight="bold">nested KWin</text>
+    <text x="85" y="80">frame in a dmabuf</text>
+
+    <rect x="190" y="30" width="150" height="70" rx="10" fill="#fff4e0" stroke="#d88a1b" stroke-width="2"/>
+    <text x="265" y="60" font-weight="bold">present barrier</text>
+    <text x="265" y="80">ping / pong wait</text>
+
+    <rect x="375" y="30" width="160" height="70" rx="10" fill="#e8f0ff" stroke="#3b6fd8" stroke-width="2"/>
+    <text x="455" y="60" font-weight="bold">Vulkan compute</text>
+    <text x="455" y="80">BGRA to P010 (10-bit)</text>
+
+    <rect x="570" y="30" width="140" height="70" rx="10" fill="#e8f0ff" stroke="#3b6fd8" stroke-width="2"/>
+    <text x="640" y="60" font-weight="bold">av1_vulkan</text>
+    <text x="640" y="80">constant QP</text>
+
+    <!-- audio row -->
+    <rect x="15" y="190" width="140" height="70" rx="10" fill="#eaf7ee" stroke="#2f9e57" stroke-width="2"/>
+    <text x="85" y="220" font-weight="bold">session apps</text>
+    <text x="85" y="240">PULSE_SINK</text>
+
+    <rect x="190" y="190" width="150" height="70" rx="10" fill="#eaf7ee" stroke="#2f9e57" stroke-width="2"/>
+    <text x="265" y="220" font-weight="bold">null sink monitor</text>
+    <text x="265" y="240">waymux-&lt;name&gt;</text>
+
+    <rect x="375" y="190" width="160" height="70" rx="10" fill="#eaf7ee" stroke="#2f9e57" stroke-width="2"/>
+    <text x="455" y="220" font-weight="bold">libopus</text>
+    <text x="455" y="240">48 kHz stereo</text>
+
+    <!-- output -->
+    <rect x="745" y="110" width="140" height="70" rx="10" fill="#f1ecfb" stroke="#7a52c7" stroke-width="2"/>
+    <text x="815" y="140" font-weight="bold">MKV</text>
+    <text x="815" y="160">AV1 + Opus</text>
+  </g>
+  <g stroke="#5b6475" stroke-width="2" fill="none" marker-end="url(#a)">
+    <line x1="155" y1="65" x2="186" y2="65"/>
+    <line x1="340" y1="65" x2="371" y2="65"/>
+    <line x1="535" y1="65" x2="566" y2="65"/>
+    <path d="M710 65 H727 V130 H741"/>
+    <line x1="155" y1="225" x2="186" y2="225"/>
+    <line x1="340" y1="225" x2="371" y2="225"/>
+    <path d="M535 225 H727 V160 H741"/>
+  </g>
+  <g font-size="12" fill="#5b6475" text-anchor="middle">
+    <text x="560" y="135">zero-copy: pixels stay on the GPU</text>
+    <text x="265" y="125">only for commits without an</text>
+    <text x="265" y="141">explicit-sync acquire point</text>
+  </g>
+</svg>
