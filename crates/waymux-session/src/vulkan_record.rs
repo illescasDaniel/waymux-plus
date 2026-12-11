@@ -51,6 +51,11 @@ use ash::vk;
 /// .spv binary rather than pulling shaderc into the build graph.
 pub const BGRA_TO_NV12_SPV: &[u8] = include_bytes!("vulkan_compute.spv");
 
+/// BGRA -> NV12 with an integer box-filter downscale (source k x larger than
+/// the output planes). Used by the live viewer to stream a 4K desktop at
+/// 720p/1080p. Source: `src/vulkan_compute_scaled.glsl`.
+pub const BGRA_TO_NV12_SCALED_SPV: &[u8] = include_bytes!("vulkan_compute_scaled.spv");
+
 /// Compiled SPIR-V for the BGRA → YUV 4:4:4 compute shader (3-plane
 /// variant). Writes 3 full-resolution R8 planes (Y, U, V). Sister of
 /// `BGRA_TO_NV12_SPV`. Source: `src/vulkan_compute_yuv444.glsl`.
@@ -1555,6 +1560,16 @@ impl BgraToNv12Pipeline {
     /// pool sized for `descriptor_set_count` simultaneous frames in
     /// flight — typical recording with a 2-buffer ring needs 2.
     pub fn new(ctx: &VkDeviceCtx, descriptor_set_count: u32) -> Result<Self, String> {
+        Self::new_with_spv(ctx, descriptor_set_count, BGRA_TO_NV12_SPV)
+    }
+
+    /// Same pipeline with another compatible shader (same bindings), e.g.
+    /// `BGRA_TO_NV12_SCALED_SPV` for the downscaling viewer.
+    pub fn new_with_spv(
+        ctx: &VkDeviceCtx,
+        descriptor_set_count: u32,
+        spv: &[u8],
+    ) -> Result<Self, String> {
         let device = ctx.device.clone();
 
         // Bindings match the GLSL:
@@ -1594,7 +1609,7 @@ impl BgraToNv12Pipeline {
         };
 
         // Shader module from the embedded SPIR-V.
-        let code: Vec<u32> = BGRA_TO_NV12_SPV
+        let code: Vec<u32> = spv
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
@@ -5642,7 +5657,11 @@ fn encode_idr_from_dmabuf_impl(
     let is_tiled = dma.modifier != crate::dmabuf::DRM_FORMAT_MOD_LINEAR;
     let w = fr.width;
     let h = fr.height;
-    if dma.width != w as i32 || dma.height != h as i32 {
+    // The source may be an integer multiple of the encoder size (the
+    // downscaling viewer pipeline box-filters it); otherwise it must match.
+    let (sw, sh) = (dma.width as u32, dma.height as u32);
+    let k = if w > 0 { sw / w } else { 0 };
+    if k == 0 || sw != w * k || sh != h * k {
         return Err(format!(
             "dmabuf size {}x{} doesn't match encoder size {}x{}",
             dma.width, dma.height, w, h
@@ -5697,8 +5716,8 @@ fn encode_idr_from_dmabuf_impl(
         .image_type(vk::ImageType::TYPE_2D)
         .format(vk_format)
         .extent(vk::Extent3D {
-            width: w,
-            height: h,
+            width: sw,
+            height: sh,
             depth: 1,
         })
         .mip_levels(1)
@@ -7442,6 +7461,8 @@ pub struct VkRecorder {
     /// hasn't been encoded). Slot 0 = DPB array layer 0 (dpb_image_view),
     /// slot 1 = layer 1 (dpb_image_view2), both in the one DPB image.
     ref_slot: i32,
+    /// Built with the downscaling shader: accepts integer-multiple sources.
+    scaled: bool,
 }
 
 impl VkRecorder {
@@ -7449,6 +7470,17 @@ impl VkRecorder {
     /// no encode queue, format combo unsupported). Callers fall back
     /// to the legacy ffmpeg+OpenGL path.
     pub fn try_new(width: u32, height: u32) -> Option<Self> {
+        Self::try_new_inner(width, height, false)
+    }
+
+    /// Encoder at `width`x`height` that accepts dmabuf sources an integer
+    /// multiple larger (box-filter downscale on the GPU, in the same compute
+    /// pass as the BGRA->NV12 conversion). Live viewer only.
+    pub fn try_new_scaled(width: u32, height: u32) -> Option<Self> {
+        Self::try_new_inner(width, height, true)
+    }
+
+    fn try_new_inner(width: u32, height: u32, scaled: bool) -> Option<Self> {
         let ctx = VkDeviceCtx::open()
             .map_err(|e| {
                 tracing::warn!("VkDeviceCtx::open failed: {e}");
@@ -7466,7 +7498,8 @@ impl VkRecorder {
         let fr = FrameResources::new(&ctx, width, height, &mut h264_profile)
             .map_err(|e| tracing::warn!("FrameResources::new failed: {e}"))
             .ok()?;
-        let pipe = BgraToNv12Pipeline::new(&ctx, 1)
+        let spv = if scaled { BGRA_TO_NV12_SCALED_SPV } else { BGRA_TO_NV12_SPV };
+        let pipe = BgraToNv12Pipeline::new_with_spv(&ctx, 1, spv)
             .map_err(|e| tracing::warn!("BgraToNv12Pipeline::new failed: {e}"))
             .ok()?;
         Some(VkRecorder {
@@ -7478,6 +7511,7 @@ impl VkRecorder {
             height,
             frame_num: 0,
             ref_slot: -1,
+            scaled,
         })
     }
 
@@ -7620,6 +7654,10 @@ impl VkRecorder {
         pts_us: i64,
         is_idr: bool,
     ) -> Option<EncodedNal> {
+        if !self.scaled && (dma.width as u32 != self.width || dma.height as u32 != self.height) {
+            tracing::warn!("encode_dmabuf: size mismatch on a non-scaling encoder");
+            return None;
+        }
         let pic = self.next_pic_params(is_idr);
         let keyframe = pic.is_idr;
         let span = tracing::info_span!(

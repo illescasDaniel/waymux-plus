@@ -745,13 +745,32 @@ fn run_vulkan_encoder(
     let (first_pixels, first_dmabuf, w, h) = first;
     info!(width = w, height = h, "viewer vulkan: starting");
 
-    let mut recorder = match VkRecorder::try_new(w, h) {
+    // Optional integer GPU downscale for the stream (WAYMUX_VIEWER_DOWNSCALE=k):
+    // a 3840x2160 desktop streams at 1280x720 with k=3, 1920x1080 with k=2.
+    // The box filter runs in the same compute pass as BGRA->NV12, so it costs
+    // one 4K read per streamed frame and leaves the recording path untouched.
+    // Falls back to k=1 if the size isn't an exact multiple (k x 2 for NV12).
+    let downscale: u32 = std::env::var("WAYMUX_VIEWER_DOWNSCALE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&k: &u32| k >= 1 && k <= 8 && w % (2 * k) == 0 && h % (2 * k) == 0)
+        .unwrap_or(1);
+    let (ow, oh) = (w / downscale, h / downscale);
+    info!(downscale, out_width = ow, out_height = oh, "viewer vulkan: stream size");
+    let recorder = if downscale > 1 {
+        VkRecorder::try_new_scaled(ow, oh)
+    } else {
+        VkRecorder::try_new(w, h)
+    };
+    let mut recorder = match recorder {
         Some(r) => r,
         None => {
             warn!("viewer vulkan: VkRecorder::try_new failed; aborting");
             return;
         }
     };
+    // CPU pixel sources aren't downscaled: drop them when scaling.
+    let first_pixels = if downscale > 1 { None } else { first_pixels };
     // AMD/Mesa's Vulkan encoder does not emit SPS/PPS in-band like NVIDIA's,
     // so a decoder gets "non-existing PPS" and never produces a frame. Capture
     // the driver's Annex-B SPS+PPS once and prepend it to every IDR we send,
@@ -959,6 +978,8 @@ fn run_vulkan_encoder(
                 let bgra_len = (fw as usize) * (fh as usize) * 4;
                 if fw != w || fh != h {
                     warn!(fw, fh, w, h, "viewer vulkan: size change; skipping");
+                    None
+                } else if downscale > 1 {
                     None
                 } else if pixels.len() == bgra_len {
                     let n = recorder.encode_bgra(&pixels, pts_us, is_idr);
@@ -1676,6 +1697,14 @@ fn spawn_control_reader(
                     }
                     Ok(OwnedFrame::SetBitrate(bps)) => {
                         target_bitrate.store(bps, Ordering::Release);
+                    }
+                    Ok(OwnedFrame::InjectOp(_))
+                        if std::env::var("WAYMUX_VIEWER_VIEW_ONLY")
+                            .is_ok_and(|v| !v.is_empty() && v != "0") =>
+                    {
+                        // View-only viewer (live "sneak peek" while an agent
+                        // drives the session): drop browser input so a stray
+                        // click or key in the tab can't disturb the take.
                     }
                     Ok(OwnedFrame::InjectOp(json)) => {
                         // Deserialize and dispatch into the session input
