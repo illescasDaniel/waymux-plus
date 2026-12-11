@@ -107,7 +107,7 @@ The MCP server exposes the new flags too: `waymux_new.audio_sink`, `waymux_recor
 - Wayland, ffmpeg with its development headers (this fork is built and tested with ffmpeg 9.1), Vulkan headers and
   your GPU's Vulkan driver. `av1-vulkan` needs an ffmpeg with the `av1_vulkan` encoder (ffmpeg 8+) and a GPU with
   Vulkan AV1 encode.
-- Audio needs PipeWire with `pipewire-pulse`.
+- Audio needs PipeWire with `pipewire-pulse`, and an ffmpeg whose libavdevice has the `pulse` input and libopus.
 - `--audio` works with `h264-vulkan`, `h264-vulkan-lossless` and `av1-vulkan` only.
 - `WAYMUX_AV1_QP` is capped at 25: on NVIDIA (driver 620, ffmpeg 9.1) a higher QP produces AV1 that can't be
   decoded, also with the plain ffmpeg CLI.
@@ -119,7 +119,8 @@ The MCP server exposes the new flags too: `waymux_new.audio_sink`, `waymux_recor
 ## Measured results
 
 Measured on Daniel's CachyOS + NVIDIA machine (RTX 4070 Laptop, KWin 6.8.4, nested Plasma 6 at 300 %, 3840x2160)
-in December 2026, as reported in the commit messages. Not reproduced on other hardware.
+in December 2026, as reported in the linked commits (messages and, for file size, the README row 14ef3d7 added).
+Not reproduced on other hardware.
 
 | What | Result | Source |
 |---|---|---|
@@ -135,7 +136,8 @@ in December 2026, as reported in the commit messages. Not reproduced on other ha
 cargo test
 ```
 
-The upstream test suite is unchanged. The GitHub Actions workflows inherited from upstream currently fail on this
+`cargo test` runs the workspace tests, including the few unit tests this fork added (audio muxing, AV1)
+and one adjusted CLI test. The GitHub Actions workflows inherited from upstream currently fail on this
 fork (toolchain setup and a `cargo deny` advisory), so there is no CI badge. Our changes were checked by hand with
 the recordings above.
 
