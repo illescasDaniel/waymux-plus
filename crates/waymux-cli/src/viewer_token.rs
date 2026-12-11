@@ -95,12 +95,12 @@ fn b64url(bytes: &[u8]) -> String {
 /// persisted, printed, or written to disk.
 pub fn mint(vm_session_id: Uuid, exp_secs: u64, sub: Option<Uuid>) -> Result<MintedViewerToken> {
     use ed25519_dalek::{Signer, SigningKey};
-    use rand_core::OsRng;
+    use getrandom::{rand_core::UnwrapErr, SysRng};
 
     // Ephemeral keypair. `signing` is the secret half; it is a local binding
     // that goes out of scope (and is dropped) when this function returns. We
     // never serialize, log, or persist it.
-    let signing = SigningKey::generate(&mut OsRng);
+    let signing = SigningKey::generate(&mut UnwrapErr(SysRng));
     let public_key_bytes = signing.verifying_key().to_bytes();
     // STANDARD base64 (with padding) — the form the bridge / session env var
     // `WAYMUX_VIEWER_TOKEN_ED25519_PK` expects (python helper uses
