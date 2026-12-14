@@ -19,7 +19,8 @@
 //! converting to YUV in float and keeping 10 bits avoids the extra banding of an 8-bit YUV round trip,
 //! and the channel's edit pipeline is 10-bit anyway. `WAYMUX_AV1_BITS=8` selects NV12.
 //! Quality: constant quantizer, `WAYMUX_AV1_QP` (AV1 qindex, default 24, capped at 25: see `open`),
-//! near-lossless desktop text. Keyframe every 2 s (`WAYMUX_AV1_GOP` frames), no B-frames.
+//! near-lossless desktop text. Keyframe every 2 s (`WAYMUX_AV1_GOP` frames), no B-frames, one
+//! reference frame (`WAYMUX_AV1_REFS`, see `open`: ffmpeg's two-reference P frames are corrupt).
 //!
 //! The shaders are committed as SPIR-V; regenerate after editing the GLSL:
 //!   glslc -fshader-stage=compute -O              vulkan_compute_av1.glsl -o vulkan_compute_av1_8.spv
@@ -291,6 +292,17 @@ impl Av1VkEncoder {
             );
         }
         let gop = env_num("WAYMUX_AV1_GOP", 120).max(1);
+        // One reference frame per P frame. ffmpeg 9.1's av1_vulkan (vulkan_encode_av1.c,
+        // init_pic_params) gives a P frame two references by default and then tells the two
+        // sides different things: the driver gets the older one as LAST2 (referenceNameSlotIndices,
+        // first free name), while the frame header it writes maps LAST2..ALTREF to the previous
+        // frame (ref_frame_idx) and only GOLDEN to the older one. Whenever the encoder predicts a
+        // block from LAST2, the decoder reads it from the wrong picture. On a still screen both
+        // pictures are equal and nothing shows; after a scroll or a re-layout they differ, so old
+        // and new content mix (blocky, doubled text) until the next keyframe. With `refs = 1` both
+        // sides only use LAST = the previous frame. `WAYMUX_AV1_REFS=0` restores ffmpeg's default
+        // (A/B only).
+        let refs = env_num("WAYMUX_AV1_REFS", 1).max(0);
         let d = ctx.device.clone();
 
         // ── libav: device, frame pool, encoder ──
@@ -432,6 +444,7 @@ impl Av1VkEncoder {
             (*c).chroma_sample_location = ff::AVChromaLocation::AVCHROMA_LOC_LEFT;
             (*c).gop_size = gop as i32;
             (*c).max_b_frames = 0;
+            (*c).refs = refs as i32;
             let qp_s = qp.to_string();
             let level_s = level_idx.to_string();
             for (k, v) in [
@@ -631,6 +644,7 @@ impl Av1VkEncoder {
             ten_bit,
             qp,
             gop,
+            refs,
             av1c_bytes = enc.av1c.len(),
             "av1_vulkan encoder opened"
         );

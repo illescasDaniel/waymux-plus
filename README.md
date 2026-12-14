@@ -51,6 +51,7 @@ Everything else is upstream waymux, unchanged.
 | **Opus audio**: `waymux new --audio-sink`, `waymux record start --audio` / `--audio-source <src>` | recordings had no sound, and session apps must never play on the host speakers | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21), [`69fc546`](https://github.com/illescasDaniel/waymux-plus/commit/69fc546) |
 | **New codec `av1-vulkan`**: zero-copy 10-bit AV1 via Vulkan Video | native AV1 footage straight from the GPU, much smaller than `h264-vulkan` | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | **Lighter live view**: `WAYMUX_VIEWER_DOWNSCALE=k` (integer GPU box-filter downscale inside the viewer's BGRA->NV12 pass), `WAYMUX_VIEWER_VIEW_ONLY=1`, first frame primed at `viewer start` | watch an agent's 4K desktop live in a browser tab without touching the 4K60 recording; an idle nested KWin left the stream black until its next redraw | [`4847427`](https://github.com/illescasDaniel/waymux-plus/commit/4847427) and the commit after it |
+| **One reference frame per AV1 P frame** (`WAYMUX_AV1_REFS`, default 1) | damaged stretches in `av1-vulkan` recordings: blocky, doubled text after a scroll or re-layout until the next keyframe. ffmpeg 9.1's `av1_vulkan` gives a P frame two references, names the older one LAST2 for the driver but writes LAST2 = the previous frame into the frame header, so the decoder predicts from the wrong picture | this commit |
 
 ## Quick start
 
@@ -88,10 +89,11 @@ Options added by this fork:
 | `waymux new --audio-sink` | creates the PipeWire null sink `waymux-<name>` (removed when the session exits); spawned apps get `PULSE_SINK` / `PIPEWIRE_NODE` pointing at it. Implies `--share-audio` |
 | `waymux record start --audio` | records the session's sink as Opus in the same MKV (48 kHz stereo) |
 | `waymux record start --audio-source <src>` | records any PulseAudio/PipeWire source instead (e.g. `some-sink.monitor`); implies `--audio` |
-| `--codec av1-vulkan` | zero-copy AV1, 10-bit 4:2:0, constant QP, no B-frames |
+| `--codec av1-vulkan` | zero-copy AV1, 10-bit 4:2:0, constant QP, no B-frames, one reference frame |
 | `WAYMUX_AV1_QP` | AV1 quantizer, default 24, capped at 25 |
 | `WAYMUX_AV1_BITS` | `10` (P010, default) or `8` (NV12) |
 | `WAYMUX_AV1_GOP` | keyframe interval in frames, default 120 |
+| `WAYMUX_AV1_REFS` | reference frames per P frame, default 1; `0` = ffmpeg's default (2), which corrupts the stream (A/B tests only) |
 | `WAYMUX_AUDIO_BITRATE` | Opus bitrate in bit/s, default 192000 |
 | `WAYMUX_NO_PRESENT_BARRIER=1` | turns the present barrier off (for A/B tests) |
 | `WAYMUX_ADVERTISE_ALL_EGL_MODIFIERS=1` | advertises every EGL modifier again (upstream behaviour) |
@@ -118,6 +120,8 @@ The MCP server exposes the new flags too: `waymux_new.audio_sink`, `waymux_recor
 - `--audio` works with `h264-vulkan`, `h264-vulkan-lossless` and `av1-vulkan` only.
 - `WAYMUX_AV1_QP` is capped at 25: on NVIDIA (driver 620, ffmpeg 9.1) a higher QP produces AV1 that can't be
   decoded, also with the plain ffmpeg CLI.
+- `av1-vulkan` uses one reference frame: with ffmpeg 9.1's default of two, the frame header and the driver disagree on
+  which picture LAST2 is (`vulkan_encode_av1.c`, `init_pic_params`), and the decoded video mixes old and new content.
 - The code also lists AMD RDNA3+ and Intel Arc as AV1-encode GPUs, but only NVIDIA is tested here.
 - The present barrier relies on how KWin handles `presented` (it finishes the frame's GPU work first), not on a
   protocol guarantee. A client that doesn't answer within 500 ms is recorded without the barrier until it answers
@@ -137,6 +141,7 @@ Not reproduced on other hardware.
 | Opus level, looped sample during the Kate demo | -21.4 LUFS, same as the source; audio length = video length | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21) |
 | File size, 4K60 Kate demo | `av1-vulkan` ~12 MB vs `h264-vulkan` ~250 MB | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | 4K60 `av1-vulkan` recording with the live viewer open | 59.9-60.0 fps and 0 half-drawn frames with no viewer, 720p30, 1080p30 and 1080p60; the browser pane plays 720p30 smoothly (29.9 fps painted, 0 dropped), 1080p falls behind there | live-view commits (this README row) |
+| Damaged GOPs, 57-85 s scroll + typing test in Kate (`av1_damage_test.sh` in the video repo) | 11, 12, 9 (and 12 at QP 16 + GOP 30) with 2 references; 0, 0, 0 with 1 reference (keyframes kept off key presses); file size unchanged (34 vs 34-39 MB) | this commit |
 
 ## Tests
 
