@@ -51,7 +51,7 @@ Everything else is upstream waymux, unchanged.
 | **Opus audio**: `waymux new --audio-sink`, `waymux record start --audio` / `--audio-source <src>` | recordings had no sound, and session apps must never play on the host speakers | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21), [`69fc546`](https://github.com/illescasDaniel/waymux-plus/commit/69fc546) |
 | **New codec `av1-vulkan`**: zero-copy 10-bit AV1 via Vulkan Video | native AV1 footage straight from the GPU, much smaller than `h264-vulkan` | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | **Lighter live view**: `WAYMUX_VIEWER_DOWNSCALE=k` (integer GPU box-filter downscale inside the viewer's BGRA->NV12 pass), `WAYMUX_VIEWER_VIEW_ONLY=1`, first frame primed at `viewer start` | watch an agent's 4K desktop live in a browser tab without touching the 4K60 recording; an idle nested KWin left the stream black until its next redraw | [`4847427`](https://github.com/illescasDaniel/waymux-plus/commit/4847427) and the commit after it |
-| **One reference frame per AV1 P frame** (`WAYMUX_AV1_REFS`, default 1) | damaged stretches in `av1-vulkan` recordings: blocky, doubled text after a scroll or re-layout until the next keyframe. ffmpeg 9.1's `av1_vulkan` gives a P frame two references, names the older one LAST2 for the driver but writes LAST2 = the previous frame into the frame header, so the decoder predicts from the wrong picture | this commit |
+| **One reference frame per AV1 P frame** (`WAYMUX_AV1_REFS`, default 1) | damaged stretches in `av1-vulkan` recordings: blocky, doubled text after a scroll or re-layout until the next keyframe. ffmpeg 9.1's `av1_vulkan` gives a P frame two references, names the older one LAST2 for the driver but writes LAST2 = the previous frame into the frame header, so the decoder predicts from the wrong picture | [`28ba0aa`](https://github.com/illescasDaniel/waymux-plus/commit/28ba0aa) |
 
 ## Quick start
 
@@ -141,7 +141,7 @@ Not reproduced on other hardware.
 | Opus level, looped sample during the Kate demo | -21.4 LUFS, same as the source; audio length = video length | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21) |
 | File size, 4K60 Kate demo | `av1-vulkan` ~12 MB vs `h264-vulkan` ~250 MB | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | 4K60 `av1-vulkan` recording with the live viewer open | 59.9-60.0 fps and 0 half-drawn frames with no viewer, 720p30, 1080p30 and 1080p60; the browser pane plays 720p30 smoothly (29.9 fps painted, 0 dropped), 1080p falls behind there | live-view commits (this README row) |
-| Damaged GOPs, 57-85 s scroll + typing test in Kate (`av1_damage_test.sh` in the video repo) | 11, 12, 9 (and 12 at QP 16 + GOP 30) with 2 references; 0, 0, 0 with 1 reference (keyframes kept off key presses); file size unchanged (34 vs 34-39 MB) | this commit |
+| Damaged GOPs, 57-85 s scroll + typing test in Kate (`av1_damage_test.sh` in the video repo) | 11, 12, 9 (and 12 at QP 16 + GOP 30) with 2 references; 0, 0, 0 with 1 reference (keyframes kept off key presses); file size unchanged (34 vs 34-39 MB) | [`28ba0aa`](https://github.com/illescasDaniel/waymux-plus/commit/28ba0aa) |
 
 ## Tests
 
