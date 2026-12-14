@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0-dev"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.88"
@@ -21,7 +21,7 @@ rust-version = "1.88"
 # Internal first-party crate. Pin to the workspace version to keep
 # cargo-deny's wildcard check happy (it treats unversioned path-deps as
 # wildcards in any crate that isn't `publish = false`).
-waymux-protocol = { path = "crates/waymux-protocol", version = "0.2.0-dev" }
+waymux-protocol = { path = "crates/waymux-protocol", version = "0.3.0" }
 
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1.3"

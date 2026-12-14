@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+The first waymux-plus release: upstream waymux plus the fork's CachyOS/NVIDIA
+fixes and recording features (details and measurements in the README, "What we
+changed").
+
+### Fixed (waymux-plus)
+
+- `av1-vulkan` recordings no longer show damaged stretches (blocky, doubled
+  text after a scroll or re-layout until the next keyframe). ffmpeg 9.1's
+  `av1_vulkan` gives P frames two references and then names the older one LAST2
+  for the driver while the frame header maps LAST2 to the previous frame; waymux
+  now uses one reference frame (`WAYMUX_AV1_REFS`, default 1). Scroll + typing
+  test: 4-12 damaged GOPs per take before, 0 in 11 takes after.
+- Half-drawn frames in zero-copy recordings of nested KWin (present barrier,
+  `WAYMUX_NO_PRESENT_BARRIER=1` turns it off).
+- Builds against ffmpeg 9; nested KWin at a fractional/integer scale, its
+  primary-layer subsurface and DRM modifiers now record (no more 0-frame files).
+
+### Added (waymux-plus)
+
+- `--codec av1-vulkan`: zero-copy 10-bit AV1 via Vulkan Video.
+- Opus audio: `waymux new --audio-sink`, `waymux record start --audio` /
+  `--audio-source <src>`.
+- Lighter live view: `WAYMUX_VIEWER_DOWNSCALE`, `WAYMUX_VIEWER_VIEW_ONLY`, first
+  frame primed at `viewer start`.
+
 ### Added
 
 - New `--codec x264-lossless` recording codec: RGB-lossless H.264 (libx264rgb,
@@ -70,5 +97,6 @@ compositor, and MCP server (Apache-2.0).
 - End-to-end triage fixes from validating the recording and live-viewer paths
   with a nested compositor.
 
-[Unreleased]: https://gitlab.com/tek.cat/waymux/-/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/illescasDaniel/waymux-plus/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/illescasDaniel/waymux-plus/releases/tag/v0.3.0
 [0.2.0]: https://gitlab.com/tek.cat/waymux/-/releases/v0.2.0

@@ -2329,7 +2329,7 @@ dependencies = [
 
 [[package]]
 name = "waymux-attach"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "waymux-cli"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "waymux-daemon"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2387,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "waymux-mcp"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2395,14 +2395,14 @@ dependencies = [
 
 [[package]]
 name = "waymux-mux-mkv"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "waymux-protocol"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "rmp-serde",
  "rmpv",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "waymux-session"
-version = "0.2.0-dev"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ash",
