@@ -141,7 +141,7 @@ Not reproduced on other hardware.
 | Opus level, looped sample during the Kate demo | -21.4 LUFS, same as the source; audio length = video length | [`3854c21`](https://github.com/illescasDaniel/waymux-plus/commit/3854c21) |
 | File size, 4K60 Kate demo | `av1-vulkan` ~12 MB vs `h264-vulkan` ~250 MB | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | 4K60 `av1-vulkan` recording with the live viewer open | 59.9-60.0 fps and 0 half-drawn frames with no viewer, 720p30, 1080p30 and 1080p60; the browser pane plays 720p30 smoothly (29.9 fps painted, 0 dropped), 1080p falls behind there | live-view commits (this README row) |
-| Damaged GOPs, 57-85 s scroll + typing test in Kate (`av1_damage_test.sh` in the video repo) | 11, 12, 9 (and 12 at QP 16 + GOP 30) with 2 references; 0, 0, 0 with 1 reference (keyframes kept off key presses); file size unchanged (34 vs 34-39 MB) | [`28ba0aa`](https://github.com/illescasDaniel/waymux-plus/commit/28ba0aa) |
+| Damaged GOPs, 57-85 s scroll + typing test in Kate (`av1_damage_test.sh` in the video repo) | 10, 12, 6, 4, 7 with 2 references (11 at QP 16 + GOP 30); 0 in 11 takes with 1 reference (hits from a page step landing on a keyframe left out, each checked clean by eye); file size unchanged (34 vs 34-39 MB) | [`28ba0aa`](https://github.com/illescasDaniel/waymux-plus/commit/28ba0aa) |
 
 ## Tests
 
