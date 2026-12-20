@@ -59,6 +59,15 @@ ffmpeg-sys-next = "9.1"
 [build-dependencies]
 cc = "1"
 
+[features]
+# Link the private static FFmpeg that scripts/build.sh builds from pinned sources
+# (ffmpeg/pins.sh) instead of the system's libav*. scripts/build.sh turns this on
+# and sets WAYMUX_FFMPEG_PREFIX and PKG_CONFIG_PATH; a plain `cargo build` keeps
+# using the system FFmpeg.
+# non-exhaustive-enums: the pinned FFmpeg is newer than ffmpeg-next 9.1 knows (e.g.
+# AV_CODEC_ID_PCM_PAMF); with it, ffmpeg-next compiles against the newer headers.
+static-ffmpeg = ["ffmpeg-sys-next/static", "ffmpeg-next/non-exhaustive-enums"]
+
 [package.metadata.cargo-machete]
 # ffmpeg-next: used across the recording paths (referenced as `ffmpeg::...`).
 # wayland-backend: pulled in only to activate its `server_system` feature on

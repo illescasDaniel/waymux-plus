@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - Unreleased
+
+### Changed (waymux-plus)
+
+- Self-contained FFmpeg: `scripts/build.sh` builds FFmpeg master (pinned to
+  `e53cfee`, in `ffmpeg/pins.sh`), x264 and libopus from source, static and
+  with only the components waymux uses (`ffmpeg/components.sh`), and links them
+  into `waymux-session`. A system update can no longer swap the encoder: on
+  2026-12-20 a CachyOS update removed `libx265.so.217`, the old FFmpeg-master
+  build stopped starting, and sessions silently fell back to FFmpeg 9.1 and its
+  damaged-frames `av1_vulkan`. Damage test on the new build: 0 damaged GOPs,
+  60 fps.
+- The ffmpeg-CLI recorders (`ffv1`, `x264-lossless`, `h264-nvenc`,
+  `h264-vaapi`) and the viewer encoder run `waymux-ffmpeg`, the `ffmpeg`
+  program from the same pinned build, installed next to `waymux-session`
+  (`WAYMUX_FFMPEG` overrides it; without either they use `ffmpeg` from `PATH`).
+- Binaries built this way are GPLv3-or-later (FFmpeg `--enable-gpl
+  --enable-version3`, x264). The source stays Apache-2.0. See README,
+  "License and credit".
+
 ## [0.3.0] - 2026-12-14
 
 The first waymux-plus release: upstream waymux plus the fork's CachyOS/NVIDIA

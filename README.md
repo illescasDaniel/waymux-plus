@@ -15,7 +15,7 @@ let agents drive real desktop apps on a nested KDE Plasma 6 desktop at 300 % sca
 60 fps, for YouTube videos. This fork collects the fixes and features that setup needed.
 
 > **Scope.** waymux-plus is **tested only on CachyOS with an NVIDIA GPU** (RTX 4070 Laptop, proprietary driver 620,
-> KWin 6.8.4, ffmpeg 9.1). Our goal is to make it work there as well as possible. Other distros and GPUs may work,
+> KWin 6.8.4, FFmpeg master `e53cfee` built in). Our goal is to make it work there as well as possible. Other distros and GPUs may work,
 > but we don't test them. Upstream remains the project home, with full docs at [waymux.dev](https://waymux.dev/).
 
 ## How a recording works
@@ -52,19 +52,20 @@ Everything else is upstream waymux, unchanged.
 | **New codec `av1-vulkan`**: zero-copy 10-bit AV1 via Vulkan Video | native AV1 footage straight from the GPU, much smaller than `h264-vulkan` | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | **Lighter live view**: `WAYMUX_VIEWER_DOWNSCALE=k` (integer GPU box-filter downscale inside the viewer's BGRA->NV12 pass), `WAYMUX_VIEWER_VIEW_ONLY=1`, first frame primed at `viewer start` | watch an agent's 4K desktop live in a browser tab without touching the 4K60 recording; an idle nested KWin left the stream black until its next redraw | [`4847427`](https://github.com/illescasDaniel/waymux-plus/commit/4847427) and the commit after it |
 | **One reference frame per AV1 P frame** (`WAYMUX_AV1_REFS`, default 1) | damaged stretches in `av1-vulkan` recordings: blocky, doubled text after a scroll or re-layout until the next keyframe. ffmpeg 9.1's `av1_vulkan` gives a P frame two references, names the older one LAST2 for the driver but writes LAST2 = the previous frame into the frame header, so the decoder predicts from the wrong picture | [`28ba0aa`](https://github.com/illescasDaniel/waymux-plus/commit/28ba0aa) |
+| **Self-contained FFmpeg**: `scripts/build.sh` builds FFmpeg master (pinned in `ffmpeg/pins.sh`), x264 and libopus from source, static, with only the components waymux uses, links them into `waymux-session` and installs the matching `ffmpeg` program as `waymux-ffmpeg` (which the ffmpeg-CLI recorders and the viewer now run) | a CachyOS update removed `libx265.so.217`: our FFmpeg master build stopped starting and sessions fell back to the system FFmpeg 9.1 and its damaged-frames `av1_vulkan`. Now no system update can swap the encoder under us | see [Self-contained FFmpeg](#self-contained-ffmpeg) |
 
 ## Quick start
 
-Build (see [Requirements and limits](#requirements-and-limits)). If `vulkan-headers` is not installed system-wide,
-point the compiler at an unpacked copy:
+Build (see [Requirements and limits](#requirements-and-limits)):
 
 ```sh
-C_INCLUDE_PATH=/path/to/vulkan-headers/usr/include cargo build --release
+scripts/build.sh                  # FFmpeg + deps into .deps/ (first run ~5 min), then cargo build --release
 export PATH="$PWD/target/release:$PATH"
 ```
 
 Binaries in `target/release/`: `waymux` (CLI), `waymuxd` (daemon, auto-started by the first `waymux` command),
-`waymux-session`, `waymux-mcp` (MCP server) and `waymux-attach`.
+`waymux-session`, `waymux-ffmpeg`, `waymux-mcp` (MCP server) and `waymux-attach`. A plain `cargo build --release`
+still works and links the system FFmpeg instead (development only: its `av1_vulkan` may have the bug above).
 
 Record a session at 3840x2160 (logical 1280x720 at scale 3) with AV1 video and Opus audio:
 
@@ -113,10 +114,11 @@ The MCP server exposes the new flags too: `waymux_new.audio_sink`, `waymux_recor
 ## Requirements and limits
 
 - Rust 1.88+ (the toolchain file pins `stable`). Go 1.26+ only for the WebRTC viewer bridge (upstream).
-- Wayland, ffmpeg with its development headers (this fork is built and tested with ffmpeg 9.1), Vulkan headers and
-  your GPU's Vulkan driver. `av1-vulkan` needs an ffmpeg with the `av1_vulkan` encoder (ffmpeg 8+) and a GPU with
-  Vulkan AV1 encode.
-- Audio needs PipeWire with `pipewire-pulse`, and an ffmpeg whose libavdevice has the `pulse` input and libopus.
+- Wayland and your GPU's Vulkan driver; `av1-vulkan` needs a GPU with Vulkan AV1 encode.
+- `scripts/build.sh` needs git, make, a C compiler, cmake, pkg-config, nasm, glslc (shaderc), libclang (bindgen) and
+  the libva, libdrm, libpulse, gbm, wayland and xkbcommon development files. It fetches everything else (FFmpeg,
+  x264, libopus, nv-codec-headers, Vulkan-Headers). No system FFmpeg or vulkan-headers package is needed.
+- Audio needs PipeWire with `pipewire-pulse`.
 - `--audio` works with `h264-vulkan`, `h264-vulkan-lossless` and `av1-vulkan` only.
 - `WAYMUX_AV1_QP` is capped at 25: on NVIDIA (driver 620, ffmpeg 9.1) a higher QP produces AV1 that can't be
   decoded, also with the plain ffmpeg CLI.
@@ -142,6 +144,38 @@ Not reproduced on other hardware.
 | File size, 4K60 Kate demo | `av1-vulkan` ~12 MB vs `h264-vulkan` ~250 MB | [`14ef3d7`](https://github.com/illescasDaniel/waymux-plus/commit/14ef3d7) |
 | 4K60 `av1-vulkan` recording with the live viewer open | 59.9-60.0 fps and 0 half-drawn frames with no viewer, 720p30, 1080p30 and 1080p60; the browser pane plays 720p30 smoothly (29.9 fps painted, 0 dropped), 1080p falls behind there | live-view commits (this README row) |
 | Damaged GOPs, 57-85 s scroll + typing test in Kate (`av1_damage_test.sh` in the video repo) | 10, 12, 6, 4, 7 with 2 references (11 at QP 16 + GOP 30); 0 in 11 takes with 1 reference (hits from a page step landing on a keyframe left out, each checked clean by eye); file size unchanged (34 vs 34-39 MB) | [`28ba0aa`](https://github.com/illescasDaniel/waymux-plus/commit/28ba0aa) |
+| Static FFmpeg build (master `e53cfee`, 2026-12-20): same damage test, then `h264-nvenc` and `av1-vulkan --audio` | `av1-vulkan`: 0 damaged GOPs, 60.01 fps (3411 frames in 56.8 s). `h264-nvenc`: ran in `waymux-ffmpeg` (checked through `/proc/<pid>/exe`), 59.8 fps, decodes clean. `--audio`: a 440 Hz tone played in the session came out as an Opus track peaking at -20.9 dBFS. No libav*, x264 or opus mapped from `/usr/lib` by the session (except libsndfile's own libopus, see above) | [Self-contained FFmpeg](#self-contained-ffmpeg) |
+
+## Self-contained FFmpeg
+
+`scripts/build.sh` is the build entry point. It runs `ffmpeg/build-ffmpeg.sh`, then
+`cargo build --release --features waymux-session/static-ffmpeg`, installs `waymux-ffmpeg`, and fails if any binary
+still links a codec library from the host.
+
+- **Pins** (`ffmpeg/pins.sh`, one line each, full commit SHAs): FFmpeg master
+  [`e53cfee`](https://github.com/FFmpeg/FFmpeg/commit/e53cfee1478d71c9b50d9b720cc93211b1fc4c10) (2026-12-20; the
+  first master that passed the AV1 damage test with 0 damaged GOPs), x264 `stable` `b35605a`, libopus 1.6.1,
+  nv-codec-headers 13.1.15.0, Vulkan-Headers 1.4.363. To bump one, change its line, run `scripts/build.sh`, then the
+  damage test (Measured results).
+- **Components** (`ffmpeg/components.sh`): FFmpeg is configured with `--disable-everything --disable-autodetect`
+  and gets only what waymux uses: the libx264, libx264rgb, ffv1, h264_nvenc, h264_vaapi, av1_vulkan,
+  hevc_vulkan, ffv1_vulkan and libopus encoders, the rawvideo input, the matroska and h264 muxers, the pulse
+  input, the VA-API filters, and Vulkan, VA-API, libdrm, NVENC/NVDEC. Adding a codec is one line in its list. The
+  script stops if configure drops or doesn't know a listed component.
+- **Where**: `.deps/ffmpeg/` in the checkout (`WAYMUX_DEPS_DIR` moves it; `cargo clean` leaves it alone). Each
+  set of pins and components builds into its own `prefix-<hash>`, so a bump never breaks the previous build.
+- **What the binaries still load from the host** (`readelf -d`, direct dependencies): glibc, libgcc_s, libgbm,
+  libdrm, libva, libva-drm, libwayland-client/-server, libxkbcommon and libpulse. The Vulkan loader and the NVIDIA
+  driver (CUDA/NVENC) are opened at run time. No libav*, x264, x265 or opus. One caveat: `ldd` also lists
+  `/usr/lib/libopus.so.0`, because libpulse loads libsndfile, which links it. Our encoder doesn't use it: the
+  static libopus is linked into the binaries and not exported, so libsndfile gets its own copy.
+- **Reusable**: `ffmpeg/build-ffmpeg.sh --work <dir> [--pins <file>] [--components <file>]` works outside this repo
+  (melty pins the same FFmpeg commit).
+- **Bindings**: the pinned FFmpeg is newer than `ffmpeg-next` 9.1 knows, so the `static-ffmpeg` feature also turns
+  on `ffmpeg-next/non-exhaustive-enums`. Without it, `ffmpeg-next` doesn't compile against the newer headers
+  (`AV_CODEC_ID_PCM_PAMF`).
+- `WAYMUX_FFMPEG=<path>` overrides which ffmpeg program the session runs (default: `waymux-ffmpeg` next to
+  `waymux-session`, else `ffmpeg` on `PATH`).
 
 ## Tests
 
@@ -167,3 +201,12 @@ the recordings above.
 waymux-plus is a fork of [waymux](https://gitlab.com/tek.cat/waymux) by WayMux LLC, licensed under the
 [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). The web viewer
 (`crates/waymux-neko-bridge`) is a vendored fork of [neko](https://github.com/m1k1o/neko) (Apache-2.0).
+
+**Binaries built with `scripts/build.sh` are GPLv3-or-later.** They link FFmpeg configured with `--enable-gpl
+--enable-version3` (GPLv3+) and x264 (GPLv2+), plus libopus (BSD-3-Clause), nv-codec-headers (MIT) and
+Vulkan-Headers (Apache-2.0/MIT). This works with upstream's licence: Apache-2.0 code may be combined into a GPLv3
+work (it may not into a GPLv2-only one, which is why the build uses GPL version 3). The waymux-plus source stays
+Apache-2.0. Anyone who distributes those binaries, for example as a prebuilt tarball, must also offer the
+corresponding source under GPLv3: waymux-plus at that commit, the pinned FFmpeg, x264 and libopus sources, and the
+build scripts. `ffmpeg/build-ffmpeg.sh` refuses a configuration that isn't "GPL version 3 or later". A plain
+`cargo build` against the system FFmpeg is covered by that FFmpeg's own licence (CachyOS's is also GPL).

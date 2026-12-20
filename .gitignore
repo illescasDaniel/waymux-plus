@@ -3,3 +3,4 @@
 crates/waymux-neko-bridge/waymux-neko-bridge
 recordings/
 *.mkv
+/.deps

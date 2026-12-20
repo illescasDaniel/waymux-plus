@@ -109,7 +109,7 @@ fn probe_h264_nvenc_for_viewer() -> bool {
         return false;
     }
     // (a) — ffmpeg knows the encoder
-    std::process::Command::new("ffmpeg")
+    std::process::Command::new(crate::recording::ffmpeg_program())
         .args(["-hide_banner", "-h", "encoder=h264_nvenc"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -480,7 +480,7 @@ fn run_nvenc_encoder(
         .collect(),
     };
     info!(codec = %codec_sel, bitrate, gop = %gop, "viewer ffmpeg-encoder backend");
-    let mut child = match std::process::Command::new("ffmpeg")
+    let mut child = match std::process::Command::new(crate::recording::ffmpeg_program())
         .args(&ff_args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

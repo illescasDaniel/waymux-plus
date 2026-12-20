@@ -21,3 +21,20 @@ This product includes a vendored fork of neko.
   Copyright (C) 2020 Nurdism <nurdism.io@gmail.com>
   Copyright (C) 2020-2024 m1k1o & Demodesk GmbH
   Copyright (C) 2024- m1k1o
+
+--------------------------------------------------------------------------------
+
+Binaries built with scripts/build.sh statically link the following, fetched
+at the commits pinned in ffmpeg/pins.sh (not vendored in this repository):
+
+  FFmpeg (https://ffmpeg.org), configured --enable-gpl --enable-version3:
+    GNU General Public License, version 3 or later.
+  x264 (https://code.videolan.org/videolan/x264):
+    GNU General Public License, version 2 or later (used here under v3).
+  libopus (https://opus-codec.org): BSD 3-Clause License.
+  nv-codec-headers (https://github.com/FFmpeg/nv-codec-headers): MIT License.
+  Vulkan-Headers (https://github.com/KhronosGroup/Vulkan-Headers):
+    Apache License 2.0 / MIT License.
+
+The combined binaries (waymux-session, waymux-ffmpeg) are therefore
+distributed under the GNU General Public License, version 3 or later.

@@ -283,16 +283,44 @@ impl RecordingHandle {
     }
 }
 
-/// Check that `ffmpeg` is available in PATH without starting a recording.
-/// Call before acquiring the recording lock so blocking subprocess I/O
-/// doesn't hold the mutex.
+/// The ffmpeg program the CLI-based recorders and the viewer encoder run:
+/// `WAYMUX_FFMPEG` if set, else the `waymux-ffmpeg` next to this binary
+/// (the pinned static build scripts/build.sh installs), else `ffmpeg` from
+/// PATH. Tests keep calling `ffmpeg` from PATH directly.
+pub fn ffmpeg_program() -> &'static std::ffi::OsStr {
+    static PROGRAM: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        if let Some(p) = std::env::var_os("WAYMUX_FFMPEG").filter(|p| !p.is_empty()) {
+            return p;
+        }
+        if let Some(p) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join("waymux-ffmpeg")))
+            .filter(|p| p.is_file())
+        {
+            return p.into_os_string();
+        }
+        "ffmpeg".into()
+    })
+}
+
+/// Check that `ffmpeg` (see [`ffmpeg_program`]) runs, without starting a
+/// recording. Call before acquiring the recording lock so blocking
+/// subprocess I/O doesn't hold the mutex.
 pub fn probe_ffmpeg() -> Result<(), String> {
-    std::process::Command::new("ffmpeg")
+    let program = ffmpeg_program();
+    std::process::Command::new(program)
         .arg("-version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|_| "ffmpeg not found in PATH — install ffmpeg to use recording".to_string())?;
+        .map_err(|e| {
+            format!(
+                "cannot run {} ({e}) — build waymux with scripts/build.sh (it installs \
+                 waymux-ffmpeg next to waymux-session), set WAYMUX_FFMPEG, or install ffmpeg",
+                program.to_string_lossy()
+            )
+        })?;
     Ok(())
 }
 
@@ -321,7 +349,7 @@ pub fn probe_codec(codec: waymux_protocol::RecordingCodec) -> Result<(), String>
         return Ok(());
     }
     let encoder = encoder_name(codec);
-    let status = std::process::Command::new("ffmpeg")
+    let status = std::process::Command::new(ffmpeg_program())
         .args(["-hide_banner", "-h", &format!("encoder={encoder}")])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1999,7 +2027,8 @@ fn recording_thread(
         .unwrap_or_else(|_| Stdio::null());
 
     let argv = build_ffmpeg_argv(codec, &size_str, &path);
-    let mut child = match std::process::Command::new("ffmpeg")
+    info!(ffmpeg = %ffmpeg_program().to_string_lossy(), "recording: spawning ffmpeg");
+    let mut child = match std::process::Command::new(ffmpeg_program())
         .args(&argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
