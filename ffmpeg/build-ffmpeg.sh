@@ -60,8 +60,14 @@ done
 
 # Check out <name> at its pinned commit in $work/src/<name> (shallow; reuses an existing clone).
 # Every build below runs out of tree, in $work/build/<name>-<hash>, so the checkouts stay clean.
+# A plain directory (no .git) there is used as-is: that is how the release source tarball's third-party/
+# sources build offline.
 fetch() {
   local n=$1 d=$work/src/$1
+  if [ -d "$d" ] && [ ! -e "$d/.git" ]; then
+    echo "build-ffmpeg: using $n from $d as-is (not a git checkout; expected at ${commit[$n]:0:12})"
+    return
+  fi
   [ -d "$d/.git" ] || { git init -q "$d"; git -C "$d" remote add origin "${url[$n]}"; }
   if [ "$(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null)" != "${commit[$n]}" ]; then
     echo "build-ffmpeg: fetching $n ${commit[$n]:0:12}"

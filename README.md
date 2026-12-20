@@ -177,6 +177,24 @@ still links a codec library from the host.
 - `WAYMUX_FFMPEG=<path>` overrides which ffmpeg program the session runs (default: `waymux-ffmpeg` next to
   `waymux-session`, else `ffmpeg` on `PATH`).
 
+### Prebuilt tarball
+
+`scripts/package.sh [version]` writes to `dist/`. It produces `waymux-plus-<version>-x86_64-linux.tar.gz` (the seven
+binaries with debug info stripped, plus licences, `INSTALL.md` and `SOURCE.md`), `waymux-plus-<version>-source.tar.gz`
+(this repo plus the pinned FFmpeg, x264, libopus, nv-codec-headers and Vulkan-Headers sources) and `SHA256SUMS`. The
+GitHub Actions workflow `release tarball` (`.github/workflows/release-tarball.yml`, Ubuntu 24.04, so glibc 2.39+)
+runs it:
+
+- **Manual run:** uploads the three files as a workflow artifact.
+- **Pushing a `v*` tag:** the tag must equal the Cargo version, and the files are attached to a *draft* release whose
+  notes are the CHANGELOG section. Publishing the draft stays manual.
+- **Always ship both tarballs together.** The binaries are GPLv3 and the source tarball is their source offer.
+- **glslc:** Ubuntu's `glslc` (shaderc 2023.8) can't target Vulkan 1.4, and without that FFmpeg leaves out
+  `ffv1_vulkan`. The job takes `glslc` alone from the pinned LunarG Vulkan SDK 1.4.370.0 and checks LunarG's sha256.
+- **Tested in a local `ubuntu:24.04` container** with the same steps. The binaries it built recorded the damage test
+  on the CachyOS machine with 0 damaged GOPs at 60.01 fps. An earlier run, during heavy load from another job, showed
+  1 borderline hit (score 0.064) and a stretched timeline.
+
 ## Tests
 
 ```sh

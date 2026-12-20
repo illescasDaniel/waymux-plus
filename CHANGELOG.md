@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - Unreleased
 
+### Added (waymux-plus)
+
+- Prebuilt x86_64 Linux tarball: `scripts/package.sh` and the `release tarball`
+  GitHub Actions workflow build the binaries together with a GPL
+  corresponding-source tarball. Pushing a `v*` tag attaches both to a draft
+  release.
+
 ### Changed (waymux-plus)
 
 - Self-contained FFmpeg: `scripts/build.sh` builds FFmpeg master (pinned to

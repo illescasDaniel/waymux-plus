@@ -1,0 +1,104 @@
+name: release tarball
+
+# Prebuilt x86_64 Linux binaries with the pinned static FFmpeg (scripts/package.sh), plus the GPL
+# corresponding-source tarball, which must always ship with them (README, "License and credit").
+#   - workflow_dispatch: builds both tarballs as workflow artifacts (version v<Cargo version>-dev.<sha>).
+#   - tag push v*: the tag must equal v<Cargo version>; builds both and attaches them to a DRAFT release
+#     with the CHANGELOG section as notes. Publishing the draft stays a manual step.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tarball:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config nasm clang libclang-dev \
+            libva-dev libdrm-dev libpulse-dev libgbm-dev libwayland-dev libxkbcommon-dev
+
+      # Ubuntu 24.04's glslc (shaderc 2023.8) can't target Vulkan 1.4, so FFmpeg would leave out
+      # ffv1_vulkan. Take glslc alone from the pinned LunarG Vulkan SDK (sha256 from LunarG).
+      - name: Cache glslc
+        id: glslc
+        uses: actions/cache@v4
+        with:
+          path: ~/glslc
+          key: glslc-vulkansdk-1.4.370.0
+      - name: glslc from the Vulkan SDK
+        run: |
+          if [ ! -x ~/glslc/glslc ]; then
+            curl -fsSLo sdk.tar.xz https://sdk.lunarg.com/sdk/download/1.4.370.0/linux/vulkansdk-linux-x86_64-1.4.370.0.tar.xz
+            echo "bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4  sdk.tar.xz" | sha256sum -c
+            mkdir -p ~/glslc
+            tar -xJf sdk.tar.xz -C ~/glslc --strip-components=3 1.4.370.0/x86_64/bin/glslc
+            mv sdk.tar.xz "$RUNNER_TEMP/"
+          fi
+          echo "$HOME/glslc" >>"$GITHUB_PATH"
+          ~/glslc/glslc --version | head -1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: crates/waymux-neko-bridge/go.mod
+          cache-dependency-path: crates/waymux-neko-bridge/go.sum
+
+      - name: Cache the FFmpeg build
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('ffmpeg/**') }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version
+        id: v
+        run: |
+          cargo_version=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "$cargo_version" ] ||
+              { echo "tag $GITHUB_REF_NAME != Cargo.toml $cargo_version" >&2; exit 1; }
+            echo "version=$GITHUB_REF_NAME" >>"$GITHUB_OUTPUT"
+          else
+            echo "version=$cargo_version-dev.$(git rev-parse --short HEAD)" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and package
+        run: scripts/package.sh "${{ steps.v.outputs.version }}"
+
+      - name: Check the binaries
+        run: |
+          d=dist/stage-${{ steps.v.outputs.version }}/waymux-plus-${{ steps.v.outputs.version }}-x86_64-linux/bin
+          for f in "$d"/*; do echo "== $f"; readelf -d "$f" | grep NEEDED || true; done
+          "$d/waymux-ffmpeg" -hide_banner -encoders | grep -E 'av1_vulkan|h264_nvenc|libx264|libopus'
+          "$d/waymux" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: waymux-plus-${{ steps.v.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${{ steps.v.outputs.version }}
+          awk -v h="## [${v#v}]" 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md >notes.md
+          gh release create "$v" --draft --verify-tag --title "waymux-plus ${v#v}" --notes-file notes.md \
+            dist/*.tar.gz dist/SHA256SUMS
