@@ -1,6 +1,6 @@
 # WayMux roadmap
 
-WayMux is an early public release (waymux-plus `0.3.0`). This roadmap is deliberately
+WayMux is an early public release (waymux-plus `0.4.0`). This roadmap is deliberately
 honest about what works today versus what is planned. Dates are omitted on
 purpose: phases ship when they are clean, not on a calendar.
 
